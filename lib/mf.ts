@@ -188,7 +188,7 @@ export function pickArray(j: unknown, keys: string[]): Record<string, unknown>[]
 }
 
 /* ---------- クラウドBox API（読み取りのみ） ---------- */
-export class BoxScopeMissing extends Error { constructor() { super("クラウドBoxの読み取り権限（mfc/box/files.read）がありません。アプリポータルでこの権限を追加し、設定画面から「連携し直す」を押してください。"); } }
+export class BoxScopeMissing extends Error { constructor() { super("クラウドBoxの読み取り権限がありません。設定画面から「連携し直す」を押してください。"); } }
 
 export class BoxInternalFile extends Error { constructor() { super("マネーフォワードの他サービス経由で保存されたファイルのため、APIでは取り出せません（Boxで開いてダウンロードし、この行に置いてください）"); } }
 
