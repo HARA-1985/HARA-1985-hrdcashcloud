@@ -11,6 +11,7 @@ import type { SignupKind } from "./Login";
 import { MfaChallenge } from "./Mfa";
 import type { Ctx, Screen } from "./ctx";
 import Dashboard from "./screens/Dashboard";
+import Cash from "./screens/Cash";
 import Monthly from "./screens/Monthly";
 import Schedule from "./screens/Schedule";
 import Upload from "./screens/Upload";
@@ -25,18 +26,22 @@ import Budget from "./screens/Budget";
 import Accounts from "./screens/Accounts";
 import DocViewer from "./DocViewer";
 
-const NAV: [Screen, string][] = [
-  ["dashboard", "ダッシュボード"], ["monthly", "月別推移"], ["schedule", "支払予定"], ["invoice", "請求書"],
-  ["expense", "立替経費"], ["card", "クレジットカード"], ["fb", "FBデータ"], ["folders", "書類フォルダ"], ["settings", "設定"],
-];
+type Mode = "budget" | "cash";
+/** 予算と資金繰りで切り替えるメニュー */
+const NAV_MODE: Record<Mode, [Screen, string][]> = {
+  budget: [["dashboard", "ダッシュボード"], ["budget", "予算"]],
+  cash: [["cash", "ダッシュボード"], ["schedule", "支払予定"], ["monthly", "月別推移"], ["invoice", "書類の登録"], ["fb", "FBデータ"]],
+};
+const REGISTER: Screen[] = ["invoice", "expense", "card"];
+const modeOf = (s: Screen): Mode | null => (NAV_MODE.budget.some(([k]) => k === s) ? "budget" : NAV_MODE.cash.some(([k]) => k === s) || REGISTER.includes(s) ? "cash" : null);
 /** 操作がないまま一定時間たったら自動でログアウト（共有PC・席を離れたときの対策） */
 const IDLE_LIMIT_MS = 30 * 60 * 1000;
 /** 期限切れでも開ける画面 */
 const ALWAYS_OPEN: Screen[] = ["billing", "clients", "admin"];
 const ROLE_ORDER: Role[] = ["owner", "approver", "member", "viewer"];
 const TITLES: Record<Screen, string> = {
-  dashboard: "ダッシュボード", monthly: "月別推移", schedule: "支払予定", invoice: "請求書を登録", expense: "立替経費を登録",
-  card: "クレジットカード", fb: "FBデータ作成", folders: "書類フォルダ", settings: "設定",
+  dashboard: "ダッシュボード", cash: "ダッシュボード", monthly: "月別推移", schedule: "支払予定", invoice: "書類の登録", expense: "書類の登録",
+  card: "書類の登録", fb: "FBデータ作成", folders: "書類フォルダ", settings: "設定",
   clients: "顧問先", billing: "プラン", admin: "管理",
   budget: "予算", accounts: "アカウント",
 };
@@ -56,6 +61,8 @@ export default function App() {
   const [access, setAccess] = useState<AccessStatus | null>(null);
   const [cid, setCid] = useState<string | null>(null);
   const [screen, setScreen] = useState<Screen>("dashboard");
+  const [mode, setMode] = useState<Mode>("budget");
+  useEffect(() => { const m = modeOf(screen); if (m) setMode(m); }, [screen]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [payees, setPayees] = useState<Payee[]>([]);
@@ -223,11 +230,12 @@ export default function App() {
 
   // 期限切れのときは業務画面を開かず、お申し込み画面へ
   const view: Screen = expired && !ALWAYS_OPEN.includes(screen) ? "billing" : screen;
-  const nav: [Screen, string][] = [
-    ...NAV.slice(0, 2), ["budget", "予算"], ...NAV.slice(2, -1),
+  const nav: [Screen, string][] = NAV_MODE[mode];
+  const common: [Screen, string][] = [
+    ["folders", "書類フォルダ"],
     ...(company ? [["clients", company.kind === "client" ? "会計事務所" : "顧問先"] as [Screen, string]] : []),
     ...(role === "owner" ? [["accounts", "アカウント"] as [Screen, string]] : []),
-    NAV[NAV.length - 1],
+    ["settings", "設定"],
     ...(company && company.kind !== "hrd" ? [["billing", "プラン"] as [Screen, string]] : []),
     ...(isHrd ? [["admin", "管理"] as [Screen, string]] : []),
   ];
@@ -290,12 +298,28 @@ export default function App() {
             </select>
           </label>
         )}
+        <div className="seg seg-dark" role="tablist" aria-label="表示の切り替え">
+          {([["budget", "予算"], ["cash", "資金繰り"]] as [Mode, string][]).map(([m, l]) => (
+            <button key={m} type="button" role="tab" aria-selected={mode === m} disabled={!ctx || expired} onClick={() => { setMode(m); setScreen(m === "budget" ? "dashboard" : "cash"); }}>{l}</button>
+          ))}
+        </div>
         <div className="stack" style={{ gap: 4 }}>
-          {nav.map(([k, label]) => (
+          {nav.map(([k, label]) => {
+            const on = view === k || (k === "invoice" && REGISTER.includes(view));
+            return (
+              <button key={k} type="button" className={"nav-btn" + (on ? " is-active" : "")} onClick={() => setScreen(k)} disabled={!ctx || (expired && !ALWAYS_OPEN.includes(k))} aria-current={on ? "page" : undefined}>
+                <Icon name={k === "cash" ? "dashboard" : k} />
+                <span className="grow">{label}</span>
+                {k === "schedule" && wait > 0 && <span className="badge num">{wait}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <div className="stack" style={{ gap: 4, paddingTop: 14, borderTop: "1px solid #2C2F37" }}>
+          {common.map(([k, label]) => (
             <button key={k} type="button" className={"nav-btn" + (view === k ? " is-active" : "")} onClick={() => setScreen(k)} disabled={!ctx || (expired && !ALWAYS_OPEN.includes(k))} aria-current={view === k ? "page" : undefined}>
               <Icon name={k} />
               <span className="grow">{label}</span>
-              {k === "schedule" && wait > 0 && <span className="badge num">{wait}</span>}
             </button>
           ))}
         </div>
@@ -339,6 +363,14 @@ export default function App() {
           </div>
         )}
         {ctx && view === "dashboard" && <Dashboard ctx={ctx} />}
+        {ctx && view === "cash" && <Cash ctx={ctx} />}
+        {ctx && REGISTER.includes(view) && (
+          <div className="seg" role="tablist" aria-label="書類の種類" style={{ alignSelf: "flex-start" }}>
+            {([["invoice", "請求書"], ["expense", "立替経費"], ["card", "クレジットカード"]] as [Screen, string][]).map(([k, l]) => (
+              <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setScreen(k)}>{l}</button>
+            ))}
+          </div>
+        )}
         {ctx && view === "monthly" && <Monthly ctx={ctx} />}
         {ctx && view === "schedule" && <Schedule ctx={ctx} />}
         {ctx && (view === "invoice" || view === "expense") && <Upload key={view} ctx={ctx} mode={view} />}
