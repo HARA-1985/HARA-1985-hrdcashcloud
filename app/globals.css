@@ -67,7 +67,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,la
 .tbl tr.is-grp td{border-top:1px solid #D8D5CD}
 .tbl tr.is-total td{background:#17191E;color:#FFFFFF;font-weight:700;border-bottom:0}
 .tbl tr.is-total td.is-sel{background:#2440D8}
-.r,.tbl th.r{text-align:right}
+.r{text-align:right}
 .nw{white-space:nowrap}
 .scroll-x{overflow-x:auto}
 

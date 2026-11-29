@@ -266,26 +266,4 @@ do $$ begin
 exception when insufficient_privilege then raise notice 'ok - 部外者は予算を作れない'; end $$;
 reset role;
 
--- ===== 推移表・損益予算（20261129120000） =====
-insert into public.mf_reports(company_id, report_type, period_start, period_end, fiscal_year, payload)
-values (t.id('x'), 'transition_pl', '2026-04-01', '2027-03-31', 2026, '{"columns":[],"rows":[]}');
-create temp table bud2 (id uuid); grant all on bud2 to public;
-set role authenticated; select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f2', false);
-select t.ok((select count(*) from public.mf_reports where company_id = t.id('x')) = 1, '事務所スタッフは顧問先の推移表を読める');
-do $$ begin
-  insert into public.mf_reports(company_id, report_type, period_start, period_end, payload) values (t.id('x'), 'transition_bs', '2026-04-01', '2027-03-31', '{}');
-  raise exception 'FAIL: 推移表を直接書き込めた';
-exception when insufficient_privilege then raise notice 'ok - 推移表はサーバーだけが書き込む'; end $$;
-with z as (insert into public.budgets(company_id, fiscal_year, name) values (t.id('x'), 2026, '損益予算') returning id) insert into bud2 select id from z;
-select t.ok(public.budget_replace_pl((select id from bud2), '[{"item":"sales","month":"2026-04-10","amount":1000000},{"item":"cogs","month":"2026-04-01","amount":300000},{"item":"bad","month":"2026-04-01","amount":1}]'::jsonb) = 2, '損益予算を保存できる（不正な項目は無視）');
-select t.ok((select month from public.budget_pl_lines where item = 'sales') = '2026-04-01', '損益予算の月は月初にそろう');
-reset role;
-set role authenticated; select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000ee', false);
-select t.ok((select count(*) from public.mf_reports) = 0 and (select count(*) from public.budget_pl_lines) = 0, '部外者は推移表・損益予算を見られない');
-do $$ begin
-  perform public.budget_replace_pl((select id from bud2), '[]'::jsonb);
-  raise exception 'FAIL: 部外者が損益予算を変更できた';
-exception when insufficient_privilege then raise notice 'ok - 部外者は損益予算を変更できない'; end $$;
-reset role;
-
 \echo '=== ALL TESTS PASSED ==='

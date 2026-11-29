@@ -5,7 +5,6 @@ import { md, pct, sameMonth, sum, yen } from "@/lib/format";
 import { CF_SECTIONS, cfItemOf, cfSectionOf, payeeCfMap, projectFixed, viewPayments } from "@/lib/view";
 import Icon from "../Icon";
 import BudgetPanel from "../BudgetPanel";
-import PlPanel from "../PlPanel";
 
 export default function Dashboard({ ctx }: { ctx: Ctx }) {
   const [pm, setPm] = useState(0); // 相手先別：0=今月 1=来月
@@ -50,15 +49,13 @@ export default function Dashboard({ ctx }: { ctx: Ctx }) {
 
   if (ctx.payments.length === 0) {
     return (
-      <div className="stack" style={{ gap: 20 }}>
-      <PlPanel ctx={ctx} />
       <div className="card empty" style={{ padding: 48 }}>
         <p style={{ fontSize: 16, fontWeight: 700, color: "#17191E", margin: "0 0 8px" }}>まだ支払予定がありません</p>
+        請求書や立替経費を登録すると、ここに資金繰りが表示されます。
         <div className="row" style={{ gap: 8, justifyContent: "center", marginTop: 16 }}>
           {ctx.canWrite && <button className="btn btn-primary" type="button" onClick={() => ctx.go("invoice")}>請求書を登録</button>}
           {ctx.isOwner && <button className="btn" type="button" onClick={() => ctx.go("settings")}>設定でサンプルを入れる</button>}
         </div>
-      </div>
       </div>
     );
   }
@@ -66,8 +63,6 @@ export default function Dashboard({ ctx }: { ctx: Ctx }) {
   const mLabel = `${v.today.getMonth() + 1}月`;
   return (
     <div className="stack" style={{ gap: 20 }}>
-      <PlPanel ctx={ctx} />
-      <h2 className="h2" style={{ fontSize: 18, marginTop: 12 }}>資金繰り</h2>
       <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
         <div className="kpi-dark">
           <span style={{ fontSize: 12, fontWeight: 600, color: "#C9CBD1" }}>{mLabel} 支払予定総額</span>

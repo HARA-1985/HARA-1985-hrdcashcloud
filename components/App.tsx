@@ -35,7 +35,7 @@ const IDLE_LIMIT_MS = 30 * 60 * 1000;
 const ALWAYS_OPEN: Screen[] = ["billing", "clients", "admin"];
 const ROLE_ORDER: Role[] = ["owner", "approver", "member", "viewer"];
 const TITLES: Record<Screen, string> = {
-  dashboard: "ダッシュボード", monthly: "月別推移", schedule: "支払予定", invoice: "請求書を登録", expense: "立替経費を登録",
+  dashboard: "資金繰りダッシュボード", monthly: "月別推移", schedule: "支払予定", invoice: "請求書を登録", expense: "立替経費を登録",
   card: "クレジットカード", fb: "FBデータ作成", folders: "書類フォルダ", settings: "設定",
   clients: "顧問先", billing: "プラン", admin: "管理",
   budget: "予算", accounts: "アカウント",
