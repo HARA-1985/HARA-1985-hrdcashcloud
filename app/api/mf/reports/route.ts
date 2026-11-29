@@ -28,34 +28,30 @@ export async function POST(req: Request) {
 
   try {
     const now = new Date();
-    const prev = addMonths(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`, -1);
-    const get = (kind: Kind, fy?: number) => mfApi<Report>(cfg, a.admin, cid, `/reports/${kind}${fy ? `?fiscal_year=${fy}` : ""}`);
-    const span = (r: Report) => ({ s: (r.start_date ?? "").slice(0, 7), e: (r.end_date ?? "").slice(0, 7) });
+    const prev = addMonths(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`, -1).slice(0, 7);
+    const get = (kind: Kind, fy?: number) => mfApi<Report & { fiscal_year?: number }>(cfg, a.admin, cid, `/reports/${kind}?type=monthly${fy ? `&fiscal_year=${fy}` : ""}`);
+    const soft = <T,>(p: Promise<T>) => p.catch((e) => { if (e instanceof MfApiError && [400, 404, 422].includes(e.status)) return null; throw e; });
+    // 指定した年度と応答の年度がずれる事業者があるため、ずれた分を補正して取り直す
+    const getFy = async (kind: Kind, target: number) => {
+      const r = await soft(get(kind, target));
+      if (!r || r.fiscal_year === undefined || Number(r.fiscal_year) === target) return r;
+      return soft(get(kind, target - (Number(r.fiscal_year) - target)));
+    };
 
-    // 期首が startYm の期を探す（fiscal_year の候補を試す）
-    async function findFy(startYm: string): Promise<{ fy: number; pl: Report } | null> {
-      const y = Number(startYm.slice(0, 4));
-      for (const fy of [y, y - 1, y + 1, y - 2]) {
-        const r = await get("transition_pl", fy).catch((e) => { if (e instanceof MfApiError && [400, 404, 422].includes(e.status)) return null; throw e; });
-        if (r && span(r).s === startYm) return { fy, pl: r };
-      }
-      return null;
-    }
-
-    // 最新の期から、前月を含む期を特定
+    // 最新の会計年度 → 前月を含む年度までさかのぼる（応答の期間で確認）
     const latest = await get("transition_pl");
-    let curStart = span(latest).s;
-    if (!curStart) return json({ error: "推移表の期間を読み取れませんでした" }, 502);
-    while (curStart > prev.slice(0, 7)) curStart = addMonths(curStart + "-01", -12).slice(0, 7);
-    const cur = await findFy(curStart);
+    let fy = Number(latest.fiscal_year ?? new Date(span(latest).s + "-01").getFullYear());
+    let cur: Report | null = latest;
+    for (let i = 0; i < 3 && cur && span(cur).s > prev; i++) { fy -= 1; cur = await getFy("transition_pl", fy); }
     if (!cur) return json({ error: "会計期間を特定できませんでした" }, 502);
-    const before = await findFy(addMonths(curStart + "-01", -12).slice(0, 7));
+    const before = await getFy("transition_pl", fy - 1);
+    const rows: { fy: number; pl: Report }[] = [{ fy, pl: cur }];
+    if (before && (!before.start_date || !cur.start_date || before.start_date < cur.start_date)) rows.push({ fy: fy - 1, pl: before });
 
-    const rows: { fy: number; pl: Report }[] = [cur, ...(before ? [before] : [])];
     for (const x of rows) {
-      const bs = await get("transition_bs", x.fy);
+      const bs = await getFy("transition_bs", x.fy);
       await save(a.admin, cid, "transition_pl", x.fy, x.pl);
-      await save(a.admin, cid, "transition_bs", x.fy, bs);
+      if (bs && span(bs).s === span(x.pl).s) await save(a.admin, cid, "transition_bs", x.fy, bs);
     }
     return json({ ok: true });
   } catch (e) {
@@ -65,9 +61,18 @@ export async function POST(req: Request) {
   }
 }
 
+/** 応答の期間（YYYY-MM）。start_date が無い古い応答は fiscal_year と start_month から求める */
+function span(r: Report & { fiscal_year?: number }) {
+  if (r.start_date && r.end_date) return { s: r.start_date.slice(0, 7), e: r.end_date.slice(0, 7) };
+  const sm = r.start_month ?? 4, y = r.fiscal_year ?? new Date().getFullYear();
+  const s = addMonths(`${y}-${String(sm).padStart(2, "0")}-01`, 0);
+  return { s: s.slice(0, 7), e: addMonths(s, 11).slice(0, 7) };
+}
+
 async function save(admin: SupabaseClient, cid: string, kind: Kind, fy: number, r: Report) {
-  const s = (r.start_date ?? "").slice(0, 10), e = (r.end_date ?? "").slice(0, 10);
-  if (!s || !e) return;
+  const p = span(r);
+  const s = `${p.s}-01`, last = new Date(Number(p.e.slice(0, 4)), Number(p.e.slice(5, 7)), 0);
+  const e = r.end_date?.slice(0, 10) ?? `${p.e}-${String(last.getDate()).padStart(2, "0")}`;
   const { error } = await admin.from("mf_reports").upsert({
     company_id: cid, report_type: kind, period_start: s, period_end: e, fiscal_year: fy, payload: r, fetched_at: new Date().toISOString(),
   }, { onConflict: "company_id,report_type,period_start" });
