@@ -63,7 +63,7 @@ export default function Fb({ ctx }: { ctx: Ctx }) {
             <h2 className="h2">振込対象</h2>
             <label className="row" style={{ gap: 8, fontSize: 13 }}>振込指定日<input className="inp" type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ width: 170 }} /></label>
           </div>
-          {items.length === 0 && <span className="muted" style={{ fontSize: 13, padding: "12px 0" }}>この口座から振り込む承認済みの支払はありません。</span>}
+          {items.length === 0 && <span className="muted" style={{ fontSize: 13, padding: "12px 0" }}>承認済みの支払はありません</span>}
           {items.map((p) => {
             const issue = fb?.issues.find((i) => i.paymentId === p.id);
             return (
