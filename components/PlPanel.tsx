@@ -1,10 +1,11 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMf } from "./useMf";
 import type { Ctx } from "./ctx";
 import { sb } from "@/lib/supabase";
 import { authedPost } from "@/lib/authed";
 import { isLargeVariance, type Budget } from "@/lib/budget";
-import { addMonths, median, monthlyFigures, periodOf, type MfReportRec, type MonthFig, type PlBudgetLine, type PlItem } from "@/lib/pl";
+import { addMonths, median, periodOf, type MonthFig, type PlBudgetLine, type PlItem } from "@/lib/pl";
 import { Bars, Legend, Lines } from "./Charts";
 import { startMfConnect } from "./mfConnect";
 
@@ -17,30 +18,12 @@ type Bud = Record<string, BudM>;
 
 /** 経営ダッシュボード：マネーフォワードの推移表（前月末まで）と損益予算の比較 */
 export default function PlPanel({ ctx }: { ctx: Ctx }) {
-  const [recs, setRecs] = useState<MfReportRec[] | null>(null);
-  const [state, setState] = useState<"idle" | "syncing" | "scope" | "error">("idle");
-  const [err, setErr] = useState("");
+  const { recs, figs, state, err, sync, connected, fetched } = useMf(ctx);
   const [sel, setSel] = useState<string | null>(null);
   const [budget, setBudget] = useState<Budget | null>(null);
   const [bud, setBud] = useState<Bud>({});
-  const connected = ctx.mf?.status === "connected";
+  useEffect(() => { setSel(null); }, [ctx.company.id]);
 
-  const load = useCallback(async () => {
-    const { data } = await sb().from("mf_reports").select("report_type,period_start,period_end,fiscal_year,payload,fetched_at").eq("company_id", ctx.company.id);
-    setRecs((data as MfReportRec[]) ?? []);
-  }, [ctx.company.id]);
-
-  const sync = useCallback(async (force: boolean) => {
-    setState("syncing");
-    const r = await authedPost<{ fresh?: boolean; code?: string }>("/api/mf/reports", { companyId: ctx.company.id, force });
-    if (r.ok) { setState("idle"); if (!r.fresh) await load(); }
-    else { setState(r.code === "scope" ? "scope" : "error"); setErr(r.error ?? ""); }
-  }, [ctx.company.id, load]);
-
-  useEffect(() => { setRecs(null); setSel(null); load(); }, [load]);
-  useEffect(() => { if (connected) sync(false); }, [connected, sync]);
-
-  const figs = useMemo(() => monthlyFigures(recs ?? []), [recs]);
   const last = useMemo(() => {
     const pm = prevMonthKey();
     return [...figs.values()].filter((f) => f.hasPl && f.month <= pm).map((f) => f.month).sort().pop() ?? null;
@@ -87,7 +70,7 @@ export default function PlPanel({ ctx }: { ctx: Ctx }) {
   }
 
   return <View ctx={ctx} figs={figs} month={month} months={months} avail={avail} fy={fy!} bud={bud} budget={budget}
-    fetched={(recs ?? []).map((r) => r.fetched_at).sort().pop() ?? null} state={state} onSel={setSel} onSync={() => sync(true)} connected={connected} />;
+    fetched={fetched} state={state} onSel={setSel} onSync={() => sync(true)} connected={connected} />;
 }
 
 /* ---------- 表示用 ---------- */
@@ -400,7 +383,7 @@ function Comment({ ctx, month, A, B, L }: { ctx: Ctx; month: string; A: { m: Val
 }
 
 /** 未連携・再連携のときの案内。ボタンでそのままマネーフォワードの許可画面へ */
-function ConnectCard({ ctx, title, again }: { ctx: Ctx; title: string; again?: boolean }) {
+export function ConnectCard({ ctx, title, again }: { ctx: Ctx; title: string; again?: boolean }) {
   const [busy, setBusy] = useState(false);
   return (
     <section className="card row wrap" style={{ gap: 16, padding: "22px 24px", borderColor: "#C9D1F6", background: "#F7F8FE" }}>

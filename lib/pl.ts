@@ -78,12 +78,14 @@ export interface MonthFig {
   expenses: Record<string, number>;
   hasPl: boolean;
   cash: number | null; debt: number | null;
+  /** 売掛金（入金見込） */
+  ar: number | null;
 }
 
 /** 推移表（複数年度）→ 月キーごとの数字 */
 export function monthlyFigures(recs: MfReportRec[]): Map<string, MonthFig> {
   const out = new Map<string, MonthFig>();
-  const blank = (month: string): MonthFig => ({ month, sales: 0, cogs: 0, gross: 0, personnel: 0, sga: 0, other: 0, op: 0, ord: 0, ni: 0, dep: 0, expenses: {}, hasPl: false, cash: null, debt: null });
+  const blank = (month: string): MonthFig => ({ month, sales: 0, cogs: 0, gross: 0, personnel: 0, sga: 0, other: 0, op: 0, ord: 0, ni: 0, dep: 0, expenses: {}, hasPl: false, cash: null, debt: null, ar: null });
   for (const r of recs.filter((x) => x.report_type === "transition_pl")) {
     const nodes = flatten(r.payload.rows);
     const acc = nodes.filter((x) => x.type === "account");
@@ -121,10 +123,12 @@ export function monthlyFigures(recs: MfReportRec[]): Map<string, MonthFig> {
     const cash = pick(nodes, [/^現金及び預金合計$/, /^現金及び預金$/, /^現金・預金/]);
     const cashAcc = acc.filter((x) => /現金|預金/.test(x.name));
     const debtAcc = acc.filter((x) => /借入金/.test(x.name) && !/役員|代表者|事業主|貸付/.test(x.name));
+    const arAcc = acc.filter((x) => /^売掛金|^受取手形/.test(x.name));
     for (const [month, col] of monthColumns(r.payload, r.period_start)) {
       const f = out.get(month) ?? blank(month);
       f.cash = val(cash, col) ?? (cashAcc.length ? sumAcc(cashAcc, col) : null);
       f.debt = sumAcc(debtAcc, col);
+      f.ar = arAcc.length ? sumAcc(arAcc, col) : null;
       out.set(month, f);
     }
   }
