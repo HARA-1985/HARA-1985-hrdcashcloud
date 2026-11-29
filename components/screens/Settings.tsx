@@ -68,15 +68,6 @@ export default function Settings({ ctx }: { ctx: Ctx }) {
 }
 
 function CompanySection({ ctx }: { ctx: Ctx }) {
-  const [busy, setBusy] = useState(false);
-  async function seed() {
-    setBusy(true);
-    const { data, error } = await sb().rpc("seed_demo", { cid: ctx.company.id });
-    setBusy(false);
-    if (error) ctx.toast(error.message, true);
-    else if (!data) ctx.toast("支払予定があるため、サンプルは入れませんでした", true);
-    else { ctx.toast(`サンプルを${data}件入れました`); ctx.reload(); }
-  }
   return (
     <section className="card pad stack" style={{ gap: 12 }}>
       <h2 className="h2">会社</h2>
@@ -87,12 +78,6 @@ function CompanySection({ ctx }: { ctx: Ctx }) {
         <span className="muted">MFプラン</span><span>{ctx.company.mf_plan ?? "—"}</span>
         <span className="muted">あなたの権限</span><span>{ctx.isHrd ? "マスター管理者" : ROLE_LABEL[ctx.role]}</span>
       </div>
-      {ctx.isOwner && ctx.payments.length === 0 && (
-        <div className="row wrap" style={{ gap: 10 }}>
-          <button type="button" className="btn" disabled={busy} onClick={seed}>サンプルデータを入れて動きを確認</button>
-          <span className="muted" style={{ fontSize: 12 }}>支払予定が空の会社にだけ入ります</span>
-        </div>
-      )}
     </section>
   );
 }

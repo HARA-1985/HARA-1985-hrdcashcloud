@@ -330,7 +330,7 @@ export default function App() {
           </button>
         )}
         <div className="side-note" style={access === "trial" ? { marginTop: 0 } : undefined}>
-          <span style={{ fontSize: 11, color: "#A9ACB4" }}>クラウドBox</span>
+          <span style={{ fontSize: 11, color: "#A9ACB4" }}>マネーフォワード</span>
           <span style={{ fontSize: 13, fontWeight: 600 }}>{mf?.status === "connected" ? "連携中" : "未連携"}</span>
         </div>
         <button type="button" className="nav-btn" onClick={() => sb().auth.signOut()}><Icon name="logout" /><span className="grow">ログアウト</span></button>

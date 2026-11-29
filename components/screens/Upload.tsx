@@ -357,7 +357,7 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
                   {subfolders.map((f) => (
                     <button key={f.path} type="button" className="tile" onClick={() => goFolder(f.path)} style={{ padding: 12 }}>
                       <span className="row" style={{ gap: 8 }}><Icon name="folders" size={18} color="#2440D8" /><strong style={{ fontSize: 14 }}>{f.name}</strong></span>
-                      <span className="num muted" style={{ fontSize: 12 }}>{f.count}件{f.pending ? `（未取込 ${f.pending}件）` : "（すべて取込済）"}</span>
+                      <span className="num muted" style={{ fontSize: 12 }}>{f.count}件{f.pending ? `　未取込 ${f.pending}件` : "　取込済"}</span>
                     </button>
                   ))}
                 </div>
@@ -375,7 +375,7 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
           </div>
 
           {files.length === 0 ? (
-            <div className="empty">{folderSupported && subfolders.length ? "このフォルダには書類がありません。上のフォルダをクリックして開いてください。" : "書類がありません"}</div>
+            <div className="empty">{folderSupported && subfolders.length ? "書類がありません" : "書類がありません"}</div>
           ) : (
             <>
               <div className="scroll-x" style={{ maxHeight: 380, overflowY: "auto", border: "1px solid #EFEDE8", borderRadius: 12 }}>

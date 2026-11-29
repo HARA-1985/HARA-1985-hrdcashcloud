@@ -1,11 +1,10 @@
 "use client";
 import { useMemo, useState } from "react";
-import type { Ctx } from "../ctx";
+import type { Ctx, Screen } from "../ctx";
 import { md, pct, sameMonth, sum, yen, wd } from "@/lib/format";
 import { CF_SECTIONS, cfItemOf, cfSectionOf, payeeCfMap, projectFixed, viewPayments } from "@/lib/view";
 import { addMonths, type MonthFig } from "@/lib/pl";
 import type { BankAccount, Payment } from "@/lib/types";
-import Icon from "../Icon";
 import BudgetPanel from "../BudgetPanel";
 import { ConnectCard } from "../PlPanel";
 import { useMf } from "../useMf";
@@ -44,7 +43,9 @@ export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], bank
     evs.sort((a, c) => a.d.getTime() - c.d.getTime());
 
     const balAt = (d: Date) => evs.filter((e) => e.d <= d).reduce((s, e) => s + (e.kind === "in" ? e.amount : -e.amount), f.cash!);
-    const out1 = evs.filter((e) => e.d <= endOf(m1) && e.kind !== "in").reduce((s, e) => s + e.amount, 0);
+    const inM1 = (e: Ev) => e.d >= start && e.d <= endOf(m1);
+    const out1 = evs.filter((e) => inM1(e) && e.kind !== "in").reduce((s, e) => s + e.amount, 0);
+    const in1 = evs.filter((e) => inM1(e) && e.kind === "in").reduce((s, e) => s + e.amount, 0);
     // 週ごと（月曜はじまり）
     const w0 = new Date(start); w0.setDate(start.getDate() - ((start.getDay() + 6) % 7));
     const weeks: { st: Date; inc: number; pay: number; loan: number; bal: number }[] = [];
@@ -54,7 +55,7 @@ export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], bank
       weeks.push({ st, inc: sum(xs.filter((e) => e.kind === "in"), (e) => e.amount), pay: sum(xs.filter((e) => e.kind === "pay"), (e) => e.amount), loan: sum(xs.filter((e) => e.kind === "loan"), (e) => e.amount), bal: balAt(en) });
     }
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    return { base, cash: f.cash!, ar: f.ar ?? 0, repay, safety, m1, m2, end1: balAt(endOf(m1)), end2: balAt(endOf(m2)), out1, weeks, evs,
+    return { base, cash: f.cash!, ar: f.ar ?? 0, repay, safety, m1, m2, end1: balAt(endOf(m1)), end2: balAt(endOf(m2)), out1, in1, weeks, evs,
       next: evs.filter((e) => e.kind !== "in" && e.d >= today).slice(0, 6), low: weeks.filter((w) => safety > 0 && w.bal < safety).length };
 }
 export type Plan = NonNullable<ReturnType<typeof buildPlan>>;
@@ -83,8 +84,25 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
   const ml = (k: string) => `${Number(k.slice(5, 7))}月`;
   const fmtTime = mf.fetched ? new Date(mf.fetched).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 
+  const alerts = ([
+    ["承認待ち", v.wait, "件", "schedule"],
+    ["3日以内の支払", v.soon, "件", "schedule"],
+    ["安全ラインを下回る週", plan?.low ?? 0, "週", null],
+  ] as [string, number, string, Screen | null][]).filter(([, n]) => n > 0);
+
   return (
     <div className="stack" style={{ gap: 20 }}>
+      {alerts.length > 0 && (
+        <section className="card row wrap" style={{ gap: 10, padding: "12px 16px", borderColor: "#F0C9AE", background: "#FFF8F3" }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: "#9A420A", marginRight: 4 }}>要対応</span>
+          {alerts.map(([l, n, u, go]) => (
+            <button key={l} type="button" className="btn btn-sm" disabled={!go} onClick={() => go && ctx.go(go)} style={{ background: "#FFFFFF" }}>
+              {l}<strong className="num" style={{ color: R, marginLeft: 6 }}>{n}{u}</strong>
+            </button>
+          ))}
+        </section>
+      )}
+
       {!plan ? (
         mf.recs === null ? <div className="skeleton" style={{ height: 160 }} />
           : !mf.connected ? <ConnectCard ctx={ctx} title="マネーフォワードと連携" />
@@ -92,7 +110,7 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
           : <section className="card pad muted" style={{ fontSize: 13 }}>{mf.state === "syncing" ? "取り込み中…" : "前月末の残高がありません"}</section>
       ) : (
         <>
-          <div className="row wrap" style={{ gap: 12, justifyContent: "flex-end" }}>
+          <div className="row wrap" style={{ gap: 12, justifyContent: "flex-end", marginBottom: -8 }}>
             <span className="muted num" style={{ fontSize: 12 }}>マネーフォワード　{fmtTime}</span>
             {mf.connected && <button type="button" className="btn btn-sm" disabled={mf.state === "syncing"} onClick={() => mf.sync(true)}>{mf.state === "syncing" ? "更新中…" : "更新"}</button>}
           </div>
@@ -100,104 +118,78 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
             <div className="kpi-dark">
               <span style={{ fontSize: 12, fontWeight: 600, color: "#C9CBD1" }}>{ml(plan.m1)}末の残高見込</span>
               <span className="num kpi-big" style={{ fontWeight: 700 }}>{man(plan.end1)}<span style={{ fontSize: 13, marginLeft: 4, color: "#C9CBD1", fontWeight: 500 }}>万円</span></span>
-              <span style={{ fontSize: 12, color: plan.safety && plan.end1 < plan.safety ? "#FFB4B4" : "#C9CBD1" }}>
-                {plan.safety ? `安全ライン ${man(plan.safety)}万円まで ${plan.end1 >= plan.safety ? "+" : ""}${man(plan.end1 - plan.safety)}万円` : ""}
-              </span>
-              <span style={{ fontSize: 12, color: "#C9CBD1" }}>{ml(plan.m2)}末 {man(plan.end2)}万円</span>
+              {plan.safety > 0 && <span className="num" style={{ fontSize: 12, color: plan.end1 < plan.safety ? "#FFB4B4" : "#C9CBD1" }}>安全ラインまで {plan.end1 >= plan.safety ? "+" : ""}{man(plan.end1 - plan.safety)}万円</span>}
             </div>
             {([
-              ["現預金残高", man(plan.cash), `${ml(plan.base)}末`, INK],
-              [`${ml(plan.m1)}の支払`, man(plan.out1), plan.repay ? `うち借入金の返済 ${man(plan.repay)}` : "", INK],
-              ["入金見込", man(plan.ar), `${ml(plan.base)}末の売掛金`, G],
-            ] as [string, string, string, string][]).map(([l, val, s, c]) => (
+              [`現預金残高　${ml(plan.base)}末`, plan.cash, INK],
+              [`${ml(plan.m1)}の入金`, plan.in1, G],
+              [`${ml(plan.m1)}の支払`, plan.out1, INK],
+            ] as [string, number, string][]).map(([l, val, c]) => (
               <div key={l} className="card pad stack kpi-card" style={{ gap: 8 }}>
                 <span className="lbl">{l}</span>
-                <span className="num kpi-mid" style={{ fontWeight: 700, color: c }}>{val}<span className="muted" style={{ fontSize: 13, marginLeft: 4, fontWeight: 500 }}>万円</span></span>
-                <span className="muted" style={{ fontSize: 12 }}>{s}</span>
+                <span className="num kpi-mid" style={{ fontWeight: 700, color: c }}>{man(val)}<span className="muted" style={{ fontSize: 13, marginLeft: 4, fontWeight: 500 }}>万円</span></span>
               </div>
             ))}
           </div>
-
           <Outlook plan={plan} />
-
-          <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 14 }}>
-            <section className="card pad stack" style={{ gap: 4, minWidth: 0 }}>
-              <div className="row" style={{ justifyContent: "space-between", paddingBottom: 8 }}>
-                <h2 className="h2">直近の支払</h2>
-                <button type="button" className="btn btn-sm" onClick={() => ctx.go("schedule")}>支払予定</button>
-              </div>
-              {plan.next.length === 0 && <span className="muted" style={{ fontSize: 13 }}>予定はありません</span>}
-              {plan.next.map((e, i) => (
-                <div key={i} className="list-row">
-                  <div className="datebox"><span className="num" style={{ fontSize: 15, fontWeight: 700 }}>{md(e.d)}</span><span className="muted" style={{ fontSize: 11 }}>{wd(e.d)}</span></div>
-                  <div className="stack grow" style={{ flex: "1 1 160px", gap: 2, minWidth: 0 }}>
-                    <span style={{ fontSize: 14, fontWeight: 600 }}>{e.label}</span>
-                    <span className="muted" style={{ fontSize: 12 }}>{e.sub}</span>
-                  </div>
-                  <span className={"chip " + (e.kind === "loan" ? "st-auto" : e.fixed ? "chip-fixed" : "chip-spot")}>{e.kind === "loan" ? "返済" : e.fixed ? "固定" : "臨時"}</span>
-                  <span className="num r" style={{ width: 120, fontWeight: 700 }}>{yen(e.amount)}</span>
-                  {e.docId ? <button type="button" className="btn btn-sm" onClick={() => ctx.openDoc(e.docId!)} aria-label={`${e.label}の書類`}><Icon name="doc" size={14} width={2} /></button> : <span style={{ width: 40 }} />}
-                </div>
-              ))}
-            </section>
-            <section className="card pad stack" style={{ gap: 4 }}>
-              <h2 className="h2" style={{ paddingBottom: 8 }}>要対応</h2>
-              {([
-                ["承認待ち", `${v.wait}件`, "支払予定", "schedule", v.wait > 0],
-                ["3日以内の支払", `${v.soon}件`, "支払予定", "schedule", v.soon > 0],
-                ["安全ラインを下回る週", `${plan.low}週`, "", null, plan.low > 0],
-              ] as [string, string, string, string | null, boolean][]).map(([a, b, c, go, hot]) => (
-                <div key={a} className="row" style={{ justifyContent: "space-between", padding: "10px 0", borderBottom: "1px solid #EFEDE8", fontSize: 14 }}>
-                  <span>{a}</span>
-                  <span className="row" style={{ gap: 10 }}>
-                    <strong className="num" style={{ color: hot ? R : undefined }}>{b}</strong>
-                    {go && <button type="button" className="btn btn-sm" onClick={() => ctx.go(go as never)}>{c}</button>}
-                  </span>
-                </div>
-              ))}
-            </section>
-          </div>
         </>
       )}
 
-      {ctx.payments.length > 0 && (
+      {ctx.payments.length > 0 ? (
         <>
-          <BudgetPanel ctx={ctx} />
-          <CfPanel ctx={ctx} />
-          <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))" }}>
-            <section className="card pad stack" style={{ gap: 16 }}>
-              <h2 className="h2">金融機関別　<span className="muted" style={{ fontWeight: 500 }}>{mLabel}</span></h2>
-              {v.banks.length === 0 && <span className="muted" style={{ fontSize: 13 }}>今月の支払はありません</span>}
-              {v.banks.map(([name, amt]) => (
-                <div key={name} className="stack" style={{ gap: 6 }}>
-                  <div className="row" style={{ justifyContent: "space-between", fontSize: 13 }}><span style={{ fontWeight: 600 }}>{name}</span><span className="num">{yen(amt)}</span></div>
-                  <div className="bar" style={{ height: 8, background: "#EEEDE9" }}><div style={{ width: pct(amt, v.banks[0][1]), background: INK }} /></div>
-                </div>
-              ))}
+          <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 14 }}>
+            <section className="card pad stack" style={{ gap: 10, minWidth: 0 }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <h2 className="h2">直近の支払</h2>
+                <button type="button" className="btn btn-sm" onClick={() => ctx.go("schedule")}>すべて</button>
+              </div>
+              {(plan?.next.length ?? 0) === 0 && <span className="muted" style={{ fontSize: 13 }}>予定はありません</span>}
+              <div className="stack" style={{ gap: 0 }}>
+                {plan?.next.slice(0, 5).map((e, i) => (
+                  <div key={i} className="row" style={{ gap: 10, fontSize: 13, padding: "7px 0", borderBottom: "1px solid #EFEDE8" }}>
+                    <span className="num muted" style={{ width: 40 }}>{md(e.d)}</span>
+                    <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{e.label}</span>
+                    <span className={"chip " + (e.kind === "loan" ? "st-auto" : e.fixed ? "chip-fixed" : "chip-spot")} style={{ height: 20, fontSize: 11 }}>{e.kind === "loan" ? "返済" : e.fixed ? "固定" : "臨時"}</span>
+                    <span className="num" style={{ width: 96, textAlign: "right", fontWeight: 600 }}>{yen(e.amount)}</span>
+                  </div>
+                ))}
+              </div>
             </section>
-            <section className="card pad stack" style={{ gap: 12 }}>
+            <section className="card pad stack" style={{ gap: 10, minWidth: 0 }}>
               <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
-                <h2 className="h2">相手先別 上位5社　<span className="muted" style={{ fontWeight: 500 }}>{v.pmStart.getMonth() + 1}月</span></h2>
+                <h2 className="h2">相手先別　<span className="muted" style={{ fontWeight: 500 }}>{v.pmStart.getMonth() + 1}月</span></h2>
                 <div className="seg" role="tablist" aria-label="対象月">
                   {["今月", "来月"].map((l, i) => <button key={l} type="button" role="tab" aria-selected={pm === i} onClick={() => setPm(i)}>{l}</button>)}
                 </div>
               </div>
-              {v.payees.length === 0 && <span className="muted" style={{ fontSize: 13 }}>この月の支払はありません</span>}
-              {v.payees.map(([name, amt], i) => (
-                <div key={name} className="row" style={{ gap: 12, fontSize: 13, padding: "6px 0", borderBottom: "1px solid #EFEDE8" }}>
-                  <span className="num muted" style={{ width: 22, fontWeight: 600 }}>{i + 1}</span>
-                  <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
-                  <span className="num muted" style={{ fontSize: 11 }}>{pct(amt, v.pmTotal)}</span>
-                  <span className="num" style={{ fontWeight: 600 }}>{yen(amt)}</span>
+              {v.payees.length === 0 && <span className="muted" style={{ fontSize: 13 }}>支払はありません</span>}
+              <div className="stack" style={{ gap: 0 }}>
+                {v.payees.map(([name, amt]) => (
+                  <div key={name} className="row" style={{ gap: 10, fontSize: 13, padding: "7px 0", borderBottom: "1px solid #EFEDE8" }}>
+                    <span className="grow" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{name}</span>
+                    <span className="num muted" style={{ fontSize: 11 }}>{pct(amt, v.pmTotal)}</span>
+                    <span className="num" style={{ width: 96, textAlign: "right", fontWeight: 600 }}>{yen(amt)}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+            <section className="card pad stack" style={{ gap: 12, minWidth: 0 }}>
+              <h2 className="h2">金融機関別　<span className="muted" style={{ fontWeight: 500 }}>{mLabel}</span></h2>
+              {v.banks.length === 0 && <span className="muted" style={{ fontSize: 13 }}>支払はありません</span>}
+              {v.banks.map(([name, amt]) => (
+                <div key={name} className="stack" style={{ gap: 5 }}>
+                  <div className="row" style={{ justifyContent: "space-between", fontSize: 13 }}><span style={{ fontWeight: 600 }}>{name}</span><span className="num">{yen(amt)}</span></div>
+                  <div className="bar" style={{ height: 6, background: "#EEEDE9" }}><div style={{ width: pct(amt, v.banks[0][1]), background: INK }} /></div>
                 </div>
               ))}
             </section>
           </div>
+          <BudgetPanel ctx={ctx} />
+          <CfPanel ctx={ctx} />
         </>
-      )}
-      {ctx.payments.length === 0 && !ctx.loading && (
+      ) : !ctx.loading && (
         <div className="card empty" style={{ padding: 40 }}>
-          <p style={{ fontSize: 15, fontWeight: 700, color: INK, margin: "0 0 12px" }}>まだ支払予定がありません</p>
+          <p style={{ fontSize: 15, fontWeight: 700, color: INK, margin: "0 0 12px" }}>支払予定がありません</p>
           {ctx.canWrite && <button className="btn btn-primary" type="button" onClick={() => ctx.go("invoice")}>書類を登録</button>}
         </div>
       )}

@@ -1,12 +1,9 @@
 "use client";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { Ctx } from "../ctx";
 import { md, parseDate, sum, yen } from "@/lib/format";
-import { sb } from "@/lib/supabase";
-import Icon from "../Icon";
 
 export default function Cards({ ctx }: { ctx: Ctx }) {
-  const [busy, setBusy] = useState(false);
   const byCard = useMemo(() => {
     const m = new Map<string, typeof ctx.cards>();
     ctx.cards.forEach((t) => m.set(t.card_name, [...(m.get(t.card_name) ?? []), t]));
@@ -14,29 +11,8 @@ export default function Cards({ ctx }: { ctx: Ctx }) {
   }, [ctx.cards]);
   const upcoming = ctx.payments.filter((p) => p.source === "card" && p.status !== "paid");
 
-  async function sync() {
-    setBusy(true);
-    const { data } = await sb().auth.getSession();
-    const res = await fetch("/api/mf/sync", { method: "POST", headers: { Authorization: `Bearer ${data.session?.access_token ?? ""}`, "Content-Type": "application/json" }, body: JSON.stringify({ companyId: ctx.company.id }) });
-    const j = await res.json().catch(() => ({}));
-    setBusy(false);
-    if (!res.ok) ctx.toast(j.error ?? "同期できませんでした", true); else { ctx.toast("カード明細を同期しました"); ctx.reload(); }
-  }
-
-  const connected = ctx.mf?.status === "connected";
   return (
     <div className="stack" style={{ gap: 16 }}>
-      <div className="card pad row wrap" style={{ gap: 16 }}>
-        <div className="stack grow" style={{ gap: 4, flex: "1 1 280px" }}>
-          <strong>マネーフォワード クラウド</strong>
-          <span className="muted" style={{ fontSize: 13 }}>
-            {connected ? `${ctx.mf?.office_name ?? ""}　最終同期 ${ctx.mf?.last_synced_at ? new Date(ctx.mf.last_synced_at).toLocaleString("ja-JP") : "—"}` : ""}
-          </span>
-        </div>
-        <span className={"chip " + (connected ? "st-ok" : "st-auto")}>{connected ? "連携中" : "未連携"}</span>
-        <button type="button" className="btn" disabled={busy || !ctx.canWrite} onClick={sync}><Icon name="sync" size={16} />{busy ? "同期中…" : "いま同期"}</button>
-      </div>
-
       {upcoming.length > 0 && (
         <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))" }}>
           {upcoming.map((p) => (

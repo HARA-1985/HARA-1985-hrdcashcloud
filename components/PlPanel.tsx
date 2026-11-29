@@ -107,7 +107,8 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
   ctx: Ctx; figs: Map<string, MonthFig>; month: string; months: string[]; avail: string[]; fy: number; bud: Bud; budget: Budget | null;
   fetched: string | null; state: string; onSel: (m: string) => void; onSync: () => void; connected: boolean;
 }) {
-  const [cmp, setCmp] = useState<"b" | "l">("b");
+  const [cmp, setCmp] = useState<"b" | "l">(budget ? "b" : "l");
+  useEffect(() => { setCmp(budget ? "b" : "l"); }, [budget]);
   const v = useMemo(() => {
     const ytdKeys = avail.filter((k) => k <= month);
     const lyKeys = ytdKeys.map((k) => addMonths(k, -12)).filter((k) => figs.get(k)?.hasPl);
@@ -127,11 +128,7 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
   }, [figs, month, avail, bud]);
 
   const { A, B, L } = v;
-  const base = B.m ? B : L; // 概況は予算があれば予算と、なければ前年と比べる
-  const baseLbl = B.m ? "予算" : "前年";
   const it = (k: string) => ITEMS.find((x) => x.k === k)!;
-  const bad = (k: string) => { const a = A.m[k], b = base.m?.[k]; return a != null && b != null && b !== 0 && tone(it(k), a, b) === C.red && isLargeVariance(a, b); };
-  const status = !base.m ? null : bad("s") || bad("o") ? "要注意" : "順調";
   const labels = months.map(mm);
   const si = months.indexOf(month);
   const series = (g: (x: MonthFig) => number | null) => months.map((k) => (avail.includes(k) ? g(figs.get(k)!) : null));
@@ -153,25 +150,6 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
         </div>
       </div>
 
-      <section className="card exec-top" style={{ padding: "22px 26px" }}>
-        <div className="stack" style={{ gap: 10 }}>
-          <div className="row" style={{ gap: 10 }}>
-            <span style={{ fontSize: 13, fontWeight: 700, color: C.mute }}>{month.slice(0, 4)}年{mm(month)}　概況</span>
-            {status && <span className={"chip " + (status === "要注意" ? "st-err" : "st-ok")}>{status}</span>}
-          </div>
-          <div className="stack" style={{ gap: 6, fontSize: 14 }}>
-            {[
-              ["売上", it("s")], ["営業利益", it("o")], ["粗利益率", it("gr")],
-            ].map(([n, x]) => {
-              const i = x as Item, a = A.m[i.k], b = base.m?.[i.k] ?? null;
-              const txt = a === null || b === null ? "—" : `${baseLbl} ${i.ratio ? ptd(a, b) : showR(i, a, b)}`;
-              return <div key={n as string} className="row" style={{ justifyContent: "space-between", borderBottom: "1px solid #EFEDE8", paddingBottom: 6 }}><span style={{ fontWeight: 600 }}>{n as string}</span><span className="num" style={{ fontWeight: 700, color: a !== null && b !== null ? tone(i, a, b) : C.mute }}>{txt}</span></div>;
-            })}
-            <div className="row" style={{ justifyContent: "space-between", borderBottom: "1px solid #EFEDE8", paddingBottom: 6 }}><span style={{ fontWeight: 600 }}>CF残高</span><span className="num" style={{ fontWeight: 700 }}>{A.m.cf != null ? `${Math.round(A.m.cf / 10000).toLocaleString("ja-JP")}万円` : "—"}</span></div>
-          </div>
-        </div>
-        <Comment ctx={ctx} month={month} A={A} B={B} L={L} />
-      </section>
 
       <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 12 }}>
         {["s", "g", "o", "cf"].map((k) => {
@@ -184,7 +162,10 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
           const yb = B.y?.[k];
           return (
             <div key={k} className="card stack kpi-card" style={{ gap: 8, padding: "18px 20px" }}>
-              <span style={{ fontSize: 13, fontWeight: 700, color: C.mute }}>{i.n}</span>
+              <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 700, color: C.mute }}>{i.n}</span>
+                {k === "g" && A.m.gr != null && <span className="num nw" style={{ fontSize: 12, color: C.mute }}>総利益率 <strong style={{ fontSize: 15, color: C.ink }}>{A.m.gr.toFixed(1)}%</strong></span>}
+              </div>
               <span className="row" style={{ alignItems: "baseline", gap: 6 }}>
                 <span className="num kpi-big" style={{ fontWeight: 700, color: a != null && a < 0 ? C.red : C.ink }}>{showV(i, a)}</span>
                 <span className="muted" style={{ fontSize: 12 }}>千円</span>
@@ -198,6 +179,8 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
           );
         })}
       </div>
+
+      <Comment ctx={ctx} month={month} A={A} B={B} L={L} />
 
       <div className="row wrap" style={{ gap: 12, marginTop: 8 }}>
         <h2 style={{ fontSize: 18, fontWeight: 700 }}>損益の比較</h2>
@@ -346,7 +329,7 @@ function Comment({ ctx, month, A, B, L }: { ctx: Ctx; month: string; A: { m: Val
   const body = saved?.body ?? sug?.text ?? "";
   const chip = saved ? null : sug ? (sug.ai ? "AIの提案" : "自動作成") : null;
   return (
-    <div className="stack" style={{ gap: 10, padding: 18, borderRadius: 12, background: "#F7F8FE", border: "1px solid #DDE2FA", minWidth: 0 }}>
+    <section className="stack" style={{ gap: 10, padding: "16px 20px", borderRadius: 14, background: "#FAFAF8", border: "1px solid #ECEAE4", minWidth: 0 }}>
       <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
         <span className="row" style={{ gap: 8 }}><span style={{ fontSize: 13, fontWeight: 700 }}>コメント</span>{chip && <span className="chip chip-fixed">{chip}</span>}</span>
         {ctx.canWrite && (
@@ -378,7 +361,7 @@ function Comment({ ctx, month, A, B, L }: { ctx: Ctx; month: string; A: { m: Val
         <span style={{ fontSize: 13, lineHeight: 1.7 }}>{sug.text}</span>
       </div>}
       {saved && <span className="muted" style={{ fontSize: 11 }}>{saved.author_name ?? ""}{saved.author_name ? "が編集　" : ""}{new Date(saved.updated_at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>}
-    </div>
+    </section>
   );
 }
 

@@ -13,6 +13,15 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
   }, [ctx.docs]);
   const [month, setMonth] = useState<string | null>(null);
   const [acc, setAcc] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [at, setAt] = useState<Date>(() => new Date());
+  async function refresh() { setBusy(true); await ctx.reload(); setAt(new Date()); setBusy(false); ctx.toast("最新の状態にしました"); }
+  const bar = (
+    <div className="row" style={{ gap: 10, justifyContent: "flex-end" }}>
+      <span className="muted num" style={{ fontSize: 12 }}>{at.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })} 時点</span>
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={refresh}><Icon name="sync" size={14} />{busy ? "更新中…" : "更新"}</button>
+    </div>
+  );
   const m = month ?? months[0] ?? null;
 
   const inMonth = ctx.docs.filter((d) => (d.folder_month ?? UNSORTED) === m);
@@ -21,10 +30,11 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
   const files = inMonth.filter((d) => (d.account_title ?? "未設定") === a);
   const amountOf = (docId: string) => sum(ctx.payments.filter((p) => p.document_id === docId), (p) => p.amount);
 
-  if (ctx.docs.length === 0) return <div className="card empty">まだ書類がありません</div>;
+  if (ctx.docs.length === 0) return <div className="stack" style={{ gap: 16 }}>{bar}<div className="card empty">書類がありません</div></div>;
 
   return (
     <div className="stack" style={{ gap: 16 }}>
+      {bar}
       <div className="row wrap" style={{ gap: 8 }}>
         {months.map((x) => (
           <button key={x} type="button" className={"pill" + (x === m ? " is-on" : "")} onClick={() => { setMonth(x); setAcc(null); }}>
