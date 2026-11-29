@@ -3,6 +3,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import type { Ctx } from "../ctx";
 import { sb } from "@/lib/supabase";
 import { yen } from "@/lib/format";
+import { addMonths, monthlyFigures, PL_ITEMS, type MfReportRec, type PlBudgetLine, type PlItem } from "@/lib/pl";
 import {
   actualLines, buildProposal, BUDGET_ITEMS, BUDGET_MAIN, diffRate, download, fiscalYearOf, fmtRate, fyLabel, fyMonths,
   isLargeVariance, mkey, mlabel, sumBy, toCsv, ymlabel, type ActualLine, type Budget as BudgetRow, type BudgetLine,
@@ -333,6 +334,8 @@ function Input({ ctx, budget, budgets, lines, months, start, curFy, onSaved, onC
         </form>
       )}
 
+      {budget && <PlInput ctx={ctx} budget={budget} months={months} locked={locked} />}
+
       {!budget ? <div className="card empty">予算を選択してください</div> : (
         <section className="card scroll-x">
           <div className="row wrap" style={{ padding: "18px 22px 8px", gap: 10 }}>
@@ -388,6 +391,76 @@ function Input({ ctx, budget, budgets, lines, months, start, curFy, onSaved, onC
         </section>
       )}
     </div>
+  );
+}
+
+/* ============================== 損益予算 ============================== */
+function PlInput({ ctx, budget, months, locked }: { ctx: Ctx; budget: BudgetRow; months: string[]; locked: boolean }) {
+  const blank = () => Object.fromEntries(PL_ITEMS.map(([k]) => [k, months.map(() => 0)])) as Record<PlItem, number[]>;
+  const [vals, setVals] = useState<Record<PlItem, number[]>>(blank);
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [prior, setPrior] = useState<Record<PlItem, number[]> | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const [{ data: ls }, { data: rs }] = await Promise.all([
+        sb().from("budget_pl_lines").select("item,month,amount").eq("budget_id", budget.id),
+        sb().from("mf_reports").select("report_type,period_start,period_end,fiscal_year,payload,fetched_at").eq("company_id", ctx.company.id).eq("report_type", "transition_pl"),
+      ]);
+      if (!alive) return;
+      const v = blank();
+      for (const l of (ls as PlBudgetLine[]) ?? []) { const i = months.indexOf(l.month.slice(0, 10)); if (i >= 0) v[l.item][i] += Number(l.amount); }
+      setVals(v); setDirty(false);
+      // 前期（12か月前）の実績
+      const figs = monthlyFigures((rs as MfReportRec[]) ?? []);
+      const p = blank(); let any = false;
+      months.forEach((m, i) => { const f = figs.get(addMonths(m, -12)); if (f?.hasPl) { any = true; p.sales[i] = f.sales; p.cogs[i] = f.cogs; p.personnel[i] = f.personnel; p.other[i] = Math.max(0, f.other); } });
+      setPrior(any ? p : null);
+    })();
+    return () => { alive = false; };
+  }, [budget.id, months, ctx.company.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const set = (k: PlItem, i: number, n: number) => { setVals((v) => ({ ...v, [k]: v[k].map((x, j) => (j === i ? n : x)) })); setDirty(true); };
+  const usePrior = () => { if (!prior) return; setVals(Object.fromEntries(PL_ITEMS.map(([k]) => [k, prior[k].map((x) => Math.round(x / 1000) * 1000)])) as Record<PlItem, number[]>); setDirty(true); };
+  async function save() {
+    setBusy(true);
+    const p = PL_ITEMS.flatMap(([k]) => vals[k].map((amount, i) => ({ item: k, month: months[i], amount }))).filter((x) => x.amount > 0);
+    const { error } = await sb().rpc("budget_replace_pl", { p_budget: budget.id, p_lines: p });
+    setBusy(false);
+    if (error) ctx.toast(error.message, true); else { ctx.toast("保存しました"); setDirty(false); }
+  }
+  const op = months.map((_, i) => vals.sales[i] - vals.cogs[i] - vals.personnel[i] - vals.other[i]);
+  const tot = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
+
+  return (
+    <section className="card scroll-x">
+      <div className="row wrap" style={{ padding: "18px 22px 8px", gap: 10 }}>
+        <h2 className="h2 grow">損益</h2>
+        {!locked && prior && <button type="button" className="btn btn-sm" onClick={usePrior}>前期実績を反映</button>}
+        <button type="button" className="btn btn-primary" disabled={locked || busy || !dirty} onClick={save}>{busy ? "保存中…" : dirty ? "保存" : "保存済み"}</button>
+      </div>
+      <table className="tbl" style={{ fontSize: 12 }}>
+        <thead><tr><th>項目</th>{months.map((m) => <th key={m} className="r">{mlabel(m)}</th>)}<th className="r">年間</th></tr></thead>
+        <tbody>
+          {PL_ITEMS.map(([k, label]) => (
+            <tr key={k}>
+              <td className="nw" style={{ fontWeight: 600 }}>{label}</td>
+              {vals[k].map((v, i) => (
+                <td key={i} style={{ padding: "4px 3px" }}>
+                  <input className="inp num" aria-label={`${label} ${mlabel(months[i])}`} disabled={locked} inputMode="numeric"
+                    style={{ height: 32, width: 92, padding: "0 6px", fontSize: 12, textAlign: "right" }}
+                    value={v ? v.toLocaleString("ja-JP") : ""} onChange={(e) => set(k, i, Number(e.target.value.replace(/[^\d]/g, "")) || 0)} />
+                </td>
+              ))}
+              <td className="r num nw" style={{ fontWeight: 700 }}>{yen(tot(vals[k]))}</td>
+            </tr>
+          ))}
+          <tr className="is-total"><td>営業利益</td>{op.map((v, i) => <td key={i} className="r num">{v ? v.toLocaleString("ja-JP") : ""}</td>)}<td className="r num">{yen(tot(op))}</td></tr>
+        </tbody>
+      </table>
+    </section>
   );
 }
 

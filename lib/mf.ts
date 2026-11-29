@@ -11,7 +11,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const MF_AUTH_BASE = "https://api.biz.moneyforward.com";
 export const MF_ACCOUNTING_BASE = process.env.MF_ACCOUNTING_BASE || "https://api-accounting.moneyforward.com/api/v3";
-const DEFAULT_SCOPES = "mfc/accounting/journal.read mfc/accounting/journal.write mfc/accounting/accounts.read mfc/box/files.read";
+const DEFAULT_SCOPES = "mfc/accounting/journal.read mfc/accounting/journal.write mfc/accounting/accounts.read mfc/accounting/report.read mfc/box/files.read";
+export const REPORT_READ_SCOPE = "mfc/accounting/report.read";
 export const MF_BOX_BASE = "https://api.box.moneyforward.com/v1/files";
 export const BOX_READ_SCOPE = "mfc/box/files.read";
 
