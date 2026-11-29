@@ -7,6 +7,7 @@ import { yen } from "@/lib/format";
 import { diffRate, fmtRate, isLargeVariance, type Budget } from "@/lib/budget";
 import { addMonths, median, monthlyFigures, periodOf, type MfReportRec, type MonthFig, type PlBudgetLine } from "@/lib/pl";
 import { Bars, Legend, Lines } from "./Charts";
+import { startMfConnect } from "./mfConnect";
 
 const C = { blue: "#2440D8", orange: "#E8743B", green: "#1C6A3E", ink: "#17191E", grey: "#9A9EA8", red: "#9B1C1C" };
 const ratio = (a: number, b: number) => (b ? a / b : null);
@@ -77,21 +78,14 @@ export default function PlPanel({ ctx }: { ctx: Ctx }) {
     return () => { alive = false; };
   }, [ctx.company.id, fy]);
 
-  if (!connected && !(recs && recs.length)) {
-    return (
-      <section className="card pad row wrap" style={{ gap: 12 }}>
-        <span className="grow" style={{ fontWeight: 600 }}>マネーフォワード未連携</span>
-        {ctx.isOwner && <button type="button" className="btn btn-sm btn-primary" onClick={() => ctx.go("settings")}>連携</button>}
-      </section>
-    );
-  }
+  if (!connected && !(recs && recs.length)) return <ConnectCard ctx={ctx} title="マネーフォワードと連携" />;
+  if (state === "scope" && !(recs && recs.length)) return <ConnectCard ctx={ctx} title="マネーフォワードの再連携が必要です" again />;
   if (recs === null || (!month && state === "syncing")) return <div className="skeleton" style={{ height: 360 }} />;
   if (!month || !period) {
     return (
       <section className="card pad row wrap" style={{ gap: 12 }}>
-        <span className="grow" style={{ fontWeight: 600 }}>{state === "scope" ? "マネーフォワードの再連携が必要です" : state === "error" ? err || "取り込めませんでした" : "前月までの損益データがありません"}</span>
-        {state === "scope" && ctx.isOwner && <button type="button" className="btn btn-sm btn-primary" onClick={() => ctx.go("settings")}>設定</button>}
-        {state !== "scope" && connected && <button type="button" className="btn btn-sm" onClick={() => sync(true)}>更新</button>}
+        <span className="grow" style={{ fontWeight: 600 }}>{state === "error" ? err || "取り込めませんでした" : "前月までの損益データがありません"}</span>
+        {connected && <button type="button" className="btn btn-sm" onClick={() => sync(true)}>更新</button>}
       </section>
     );
   }
@@ -154,6 +148,7 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
         </div>
         <div className="row muted" style={{ gap: 10, fontSize: 12 }}>
           {state === "scope" ? <span style={{ color: C.red, fontWeight: 600 }}>再連携が必要です</span> : <span className="num">マネーフォワード　{fmtTime}</span>}
+          {state === "scope" && ctx.isOwner && <button type="button" className="btn btn-sm btn-primary" onClick={() => startMfConnect(ctx)}>再連携</button>}
           {connected && <button type="button" className="btn btn-sm" disabled={state === "syncing"} onClick={onSync}>{state === "syncing" ? "更新中…" : "更新"}</button>}
         </div>
       </div>
@@ -234,6 +229,24 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
         </section>
       )}
     </div>
+  );
+}
+
+/** 未連携・再連携のときの案内。ボタンでそのままマネーフォワードの許可画面へ */
+function ConnectCard({ ctx, title, again }: { ctx: Ctx; title: string; again?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <section className="card row wrap" style={{ gap: 16, padding: "22px 24px", borderColor: "#C9D1F6", background: "#F7F8FE" }}>
+      <div className="stack grow" style={{ gap: 4, minWidth: 220 }}>
+        <span style={{ fontSize: 16, fontWeight: 700 }}>{title}</span>
+        <span className="muted" style={{ fontSize: 13 }}>{ctx.isOwner ? "損益・資金・予算実績を表示します" : "オーナーが連携できます"}</span>
+      </div>
+      {ctx.isOwner && (
+        <button type="button" className="btn btn-primary" disabled={busy} onClick={async () => { setBusy(true); await startMfConnect(ctx); setBusy(false); }}>
+          {busy ? "移動中…" : again ? "再連携する" : "連携する"}
+        </button>
+      )}
+    </section>
   );
 }
 
