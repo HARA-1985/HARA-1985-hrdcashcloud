@@ -288,4 +288,18 @@ do $$ begin
 exception when insufficient_privilege then raise notice 'ok - 部外者は損益予算を変更できない'; end $$;
 reset role;
 
+-- ===== トップ画面（20261129180000） =====
+set role authenticated; select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000f2', false);
+select t.ok(public.budget_replace_pl((select id from bud2), '[{"item":"sales","month":"2026-04-01","amount":1000000},{"item":"nonop","month":"2026-04-01","amount":-20000},{"item":"cash","month":"2026-04-01","amount":-5000},{"item":"tax","month":"2026-04-01","amount":-1}]'::jsonb) = 3, '損益予算：営業外損益・資金残高はマイナス可、法人税等のマイナスは無視');
+insert into public.monthly_comments(company_id, month, body, ai, author_name) values (t.id('x'), '2026-10-01', 'テスト', true, '担当');
+select t.ok((select updated_by from public.monthly_comments where company_id = t.id('x')) = '00000000-0000-0000-0000-0000000000f2', 'コメントの更新者は自動で記録される');
+reset role;
+set role authenticated; select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000ee', false);
+select t.ok((select count(*) from public.monthly_comments) = 0, '部外者はコメントを見られない');
+do $$ begin
+  insert into public.monthly_comments(company_id, month, body) values (t.id('x'), '2026-11-01', 'x');
+  raise exception 'FAIL: 部外者がコメントを書けた';
+exception when insufficient_privilege then raise notice 'ok - 部外者はコメントを書けない'; end $$;
+reset role;
+
 \echo '=== ALL TESTS PASSED ==='

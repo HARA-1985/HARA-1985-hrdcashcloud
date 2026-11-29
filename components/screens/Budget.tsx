@@ -416,7 +416,7 @@ function PlInput({ ctx, budget, months, locked }: { ctx: Ctx; budget: BudgetRow;
       // 前期（12か月前）の実績
       const figs = monthlyFigures((rs as MfReportRec[]) ?? []);
       const p = blank(); let any = false;
-      months.forEach((m, i) => { const f = figs.get(addMonths(m, -12)); if (f?.hasPl) { any = true; p.sales[i] = f.sales; p.cogs[i] = f.cogs; p.personnel[i] = f.personnel; p.other[i] = Math.max(0, f.other); } });
+      months.forEach((m, i) => { const f = figs.get(addMonths(m, -12)); if (f?.hasPl) { any = true; p.sales[i] = f.sales; p.cogs[i] = f.cogs; p.personnel[i] = f.personnel; p.other[i] = Math.max(0, f.other); p.nonop[i] = f.ord - f.op; p.tax[i] = Math.max(0, f.ord - f.ni); p.cash[i] = f.cash ?? 0; } });
       setPrior(any ? p : null);
     })();
     return () => { alive = false; };
@@ -426,13 +426,21 @@ function PlInput({ ctx, budget, months, locked }: { ctx: Ctx; budget: BudgetRow;
   const usePrior = () => { if (!prior) return; setVals(Object.fromEntries(PL_ITEMS.map(([k]) => [k, prior[k].map((x) => Math.round(x / 1000) * 1000)])) as Record<PlItem, number[]>); setDirty(true); };
   async function save() {
     setBusy(true);
-    const p = PL_ITEMS.flatMap(([k]) => vals[k].map((amount, i) => ({ item: k, month: months[i], amount }))).filter((x) => x.amount > 0);
+    const p = PL_ITEMS.flatMap(([k]) => vals[k].map((amount, i) => ({ item: k, month: months[i], amount }))).filter((x) => x.amount !== 0);
     const { error } = await sb().rpc("budget_replace_pl", { p_budget: budget.id, p_lines: p });
     setBusy(false);
     if (error) ctx.toast(error.message, true); else { ctx.toast("保存しました"); setDirty(false); }
   }
   const op = months.map((_, i) => vals.sales[i] - vals.cogs[i] - vals.personnel[i] - vals.other[i]);
+  const ord = op.map((v, i) => v + vals.nonop[i]);
+  const ni = ord.map((v, i) => v - vals.tax[i]);
   const tot = (xs: number[]) => xs.reduce((s, x) => s + x, 0);
+  const signed = (k: PlItem) => k === "nonop" || k === "cash";
+  const fmt = (v: number) => (v ? `${v < 0 ? "△" : ""}${Math.abs(v).toLocaleString("ja-JP")}` : "");
+  const parse = (k: PlItem, t: string) => { const n = Number(t.replace(/[^\d]/g, "")) || 0; return signed(k) && /^\s*[-△▲]/.test(t) ? -n : n; };
+  const calc = (label: string, xs: number[]) => (
+    <tr key={label} style={{ background: "#FAF9F6" }}><td className="nw" style={{ fontWeight: 700 }}>{label}</td>{xs.map((v, i) => <td key={i} className="r num" style={{ fontWeight: 600, color: v < 0 ? "#C0262D" : undefined }}>{fmt(v)}</td>)}<td className="r num" style={{ fontWeight: 700 }}>{fmt(tot(xs))}</td></tr>
+  );
 
   return (
     <section className="card scroll-x">
@@ -445,19 +453,23 @@ function PlInput({ ctx, budget, months, locked }: { ctx: Ctx; budget: BudgetRow;
         <thead><tr><th>項目</th>{months.map((m) => <th key={m} className="r">{mlabel(m)}</th>)}<th className="r">年間</th></tr></thead>
         <tbody>
           {PL_ITEMS.map(([k, label]) => (
-            <tr key={k}>
-              <td className="nw" style={{ fontWeight: 600 }}>{label}</td>
-              {vals[k].map((v, i) => (
-                <td key={i} style={{ padding: "4px 3px" }}>
-                  <input className="inp num" aria-label={`${label} ${mlabel(months[i])}`} disabled={locked} inputMode="numeric"
-                    style={{ height: 32, width: 92, padding: "0 6px", fontSize: 12, textAlign: "right" }}
-                    value={v ? v.toLocaleString("ja-JP") : ""} onChange={(e) => set(k, i, Number(e.target.value.replace(/[^\d]/g, "")) || 0)} />
-                </td>
-              ))}
-              <td className="r num nw" style={{ fontWeight: 700 }}>{yen(tot(vals[k]))}</td>
-            </tr>
+            <Fragment key={k}>
+              <tr>
+                <td className="nw" style={{ fontWeight: 600 }}>{label}</td>
+                {vals[k].map((v, i) => (
+                  <td key={i} style={{ padding: "4px 3px" }}>
+                    <input className="inp num" aria-label={`${label} ${mlabel(months[i])}`} disabled={locked} inputMode={signed(k) ? "text" : "numeric"}
+                      style={{ height: 32, width: 92, padding: "0 6px", fontSize: 12, textAlign: "right", color: v < 0 ? "#C0262D" : undefined }}
+                      value={fmt(v)} onChange={(e) => set(k, i, parse(k, e.target.value))} />
+                  </td>
+                ))}
+                <td className="r num nw" style={{ fontWeight: 700 }}>{k === "cash" ? "" : fmt(tot(vals[k]))}</td>
+              </tr>
+              {k === "other" && calc("営業利益", op)}
+              {k === "nonop" && calc("経常利益", ord)}
+              {k === "tax" && calc("当期純利益", ni)}
+            </Fragment>
           ))}
-          <tr className="is-total"><td>営業利益</td>{op.map((v, i) => <td key={i} className="r num">{v ? v.toLocaleString("ja-JP") : ""}</td>)}<td className="r num">{yen(tot(op))}</td></tr>
         </tbody>
       </table>
     </section>

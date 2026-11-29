@@ -73,7 +73,7 @@ const sumAcc = (xs: Node[], col: number) => xs.reduce((s, x) => s + (x.values?.[
 export interface MonthFig {
   month: string;
   sales: number; cogs: number; gross: number; personnel: number; sga: number; other: number;
-  op: number; ord: number; dep: number;
+  op: number; ord: number; ni: number; dep: number;
   /** 販管費の勘定科目ごとの金額（突発的な費用の判定用） */
   expenses: Record<string, number>;
   hasPl: boolean;
@@ -83,7 +83,7 @@ export interface MonthFig {
 /** 推移表（複数年度）→ 月キーごとの数字 */
 export function monthlyFigures(recs: MfReportRec[]): Map<string, MonthFig> {
   const out = new Map<string, MonthFig>();
-  const blank = (month: string): MonthFig => ({ month, sales: 0, cogs: 0, gross: 0, personnel: 0, sga: 0, other: 0, op: 0, ord: 0, dep: 0, expenses: {}, hasPl: false, cash: null, debt: null });
+  const blank = (month: string): MonthFig => ({ month, sales: 0, cogs: 0, gross: 0, personnel: 0, sga: 0, other: 0, op: 0, ord: 0, ni: 0, dep: 0, expenses: {}, hasPl: false, cash: null, debt: null });
   for (const r of recs.filter((x) => x.report_type === "transition_pl")) {
     const nodes = flatten(r.payload.rows);
     const acc = nodes.filter((x) => x.type === "account");
@@ -93,6 +93,7 @@ export function monthlyFigures(recs: MfReportRec[]): Map<string, MonthFig> {
     const sga = pick(nodes, [/^販売費及び一般管理費合計$/, /^販売費及び一般管理費$/, /^経費合計$/, /^経費$/]);
     const op = pick(nodes, [/^営業利益/, /^営業損益/]);
     const ord = pick(nodes, [/^経常利益/, /^経常損益/, /^差引金額/, /所得金額/]);
+    const ni = pick(nodes, [/^当期純利益/, /^当期純損益/, /^税引後当期純利益/]);
     const sgaAcc = acc.filter((x) => x.path.some((p) => SGA.test(p)));
     const pers = (sgaAcc.length ? sgaAcc : acc).filter((x) => PERSONNEL.test(x.name));
     const dep = acc.filter((x) => /減価償却費/.test(x.name));
@@ -106,6 +107,7 @@ export function monthlyFigures(recs: MfReportRec[]): Map<string, MonthFig> {
       f.other = f.sga - f.personnel;
       f.op = val(op, col) ?? f.gross - f.sga;
       f.ord = val(ord, col) ?? f.op;
+      f.ni = val(ni, col) ?? f.ord;
       f.dep = sumAcc(dep, col);
       f.expenses = {};
       for (const a of sgaAcc) { const v = a.values?.[col]; if (v) f.expenses[a.name] = (f.expenses[a.name] ?? 0) + v; }
@@ -142,6 +144,6 @@ export const median = (xs: number[]) => {
 };
 
 /** 損益予算の項目 */
-export const PL_ITEMS = [["sales", "売上高"], ["cogs", "売上原価"], ["personnel", "人件費"], ["other", "その他経費"]] as const;
+export const PL_ITEMS = [["sales", "売上高"], ["cogs", "売上原価"], ["personnel", "人件費"], ["other", "その他経費"], ["nonop", "営業外損益"], ["tax", "法人税等"], ["cash", "月末資金残高"]] as const;
 export type PlItem = (typeof PL_ITEMS)[number][0];
 export interface PlBudgetLine { item: PlItem; month: string; amount: number }
