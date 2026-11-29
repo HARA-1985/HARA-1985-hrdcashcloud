@@ -16,7 +16,9 @@ const dateOf = (k: string) => new Date(Number(k.slice(0, 4)), Number(k.slice(5, 
 const endOf = (k: string) => new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)), 0);
 const prevMonthKey = () => { const t = new Date(); return addMonths(keyOf(t), -1); };
 
-type Ev = { d: Date; amount: number; kind: "pay" | "loan" | "in"; label: string; sub: string; fixed?: boolean; docId?: string | null };
+type Sec = "op" | "inv" | "fin";
+type Ev = { d: Date; amount: number; kind: "pay" | "loan" | "in"; sec: Sec; label: string; sub: string; fixed?: boolean; docId?: string | null };
+const SECS: [Sec, string][] = [["op", "営業CF"], ["inv", "投資CF"], ["fin", "財務CF"]];
 
 export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], banks: BankAccount[]) {
     const pmk = prevMonthKey();
@@ -36,10 +38,11 @@ export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], bank
     const m1 = addMonths(base, 1), m2 = addMonths(base, 2);
     const start = dateOf(m1), until = endOf(m2);
     const views = projectFixed(viewPayments(payments.filter((p) => p.status !== "cancelled"), banks), until);
+    const byPayee = payeeCfMap(payments);
     const evs: Ev[] = views.filter((p) => p.d >= start && p.d <= until)
-      .map((p) => ({ d: p.d, amount: p.amount, kind: "pay" as const, label: p.payee_name, sub: [p.item, p.bankName].filter(Boolean).join("・"), fixed: p.kind === "fixed", docId: p.document_id }));
-    if (repay > 0) for (const m of [m1, m2]) evs.push({ d: endOf(m), amount: repay, kind: "loan", label: "借入金の返済", sub: "" });
-    if (f.ar && f.ar > 0) evs.push({ d: endOf(m1), amount: f.ar, kind: "in", label: "売掛金の入金", sub: `${Number(base.slice(5, 7))}月末の売掛金` });
+      .map((p) => ({ d: p.d, amount: p.amount, kind: "pay" as const, sec: cfSectionOf(cfItemOf(p, byPayee)) as Sec, label: p.payee_name, sub: [p.item, p.bankName].filter(Boolean).join("・"), fixed: p.kind === "fixed", docId: p.document_id }));
+    if (repay > 0) for (const m of [m1, m2]) evs.push({ d: endOf(m), amount: repay, kind: "loan", sec: "fin", label: "借入金の返済", sub: "" });
+    if (f.ar && f.ar > 0) evs.push({ d: endOf(m1), amount: f.ar, kind: "in", sec: "op", label: "売掛金の入金", sub: `${Number(base.slice(5, 7))}月末の売掛金` });
     evs.sort((a, c) => a.d.getTime() - c.d.getTime());
 
     const balAt = (d: Date) => evs.filter((e) => e.d <= d).reduce((s, e) => s + (e.kind === "in" ? e.amount : -e.amount), f.cash!);
@@ -54,8 +57,13 @@ export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], bank
       const xs = evs.filter((e) => e.d >= st && e.d <= en);
       weeks.push({ st, inc: sum(xs.filter((e) => e.kind === "in"), (e) => e.amount), pay: sum(xs.filter((e) => e.kind === "pay"), (e) => e.amount), loan: sum(xs.filter((e) => e.kind === "loan"), (e) => e.amount), bal: balAt(en) });
     }
+    // 区分ごとの入金・出金（当月・翌月）
+    const cf = [m1, m2].map((m) => {
+      const xs = evs.filter((e) => e.d >= dateOf(m) && e.d <= endOf(m));
+      return SECS.map(([k]) => ({ k, in: sum(xs.filter((e) => e.sec === k && e.kind === "in"), (e) => e.amount), out: sum(xs.filter((e) => e.sec === k && e.kind !== "in"), (e) => e.amount) }));
+    });
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    return { base, cash: f.cash!, ar: f.ar ?? 0, repay, safety, m1, m2, end1: balAt(endOf(m1)), end2: balAt(endOf(m2)), out1, in1, weeks, evs,
+    return { cf, base, cash: f.cash!, ar: f.ar ?? 0, repay, safety, m1, m2, end1: balAt(endOf(m1)), end2: balAt(endOf(m2)), out1, in1, weeks, evs,
       next: evs.filter((e) => e.kind !== "in" && e.d >= today).slice(0, 6), low: weeks.filter((w) => safety > 0 && w.bal < safety).length };
 }
 export type Plan = NonNullable<ReturnType<typeof buildPlan>>;
@@ -114,24 +122,7 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
             <span className="muted num" style={{ fontSize: 12 }}>マネーフォワード　{fmtTime}</span>
             {mf.connected && <button type="button" className="btn btn-sm" disabled={mf.state === "syncing"} onClick={() => mf.sync(true)}>{mf.state === "syncing" ? "更新中…" : "更新"}</button>}
           </div>
-          <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-            <div className="kpi-dark">
-              <span style={{ fontSize: 12, fontWeight: 600, color: "#C9CBD1" }}>{ml(plan.m1)}末の残高見込</span>
-              <span className="num kpi-big" style={{ fontWeight: 700 }}>{man(plan.end1)}<span style={{ fontSize: 13, marginLeft: 4, color: "#C9CBD1", fontWeight: 500 }}>万円</span></span>
-              {plan.safety > 0 && <span className="num" style={{ fontSize: 12, color: plan.end1 < plan.safety ? "#FFB4B4" : "#C9CBD1" }}>安全ラインまで {plan.end1 >= plan.safety ? "+" : ""}{man(plan.end1 - plan.safety)}万円</span>}
-            </div>
-            {([
-              [`現預金残高　${ml(plan.base)}末`, plan.cash, INK],
-              [`${ml(plan.m1)}の入金`, plan.in1, G],
-              [`${ml(plan.m1)}の支払`, plan.out1, INK],
-            ] as [string, number, string][]).map(([l, val, c]) => (
-              <div key={l} className="card pad stack kpi-card" style={{ gap: 8 }}>
-                <span className="lbl">{l}</span>
-                <span className="num kpi-mid" style={{ fontWeight: 700, color: c }}>{man(val)}<span className="muted" style={{ fontSize: 13, marginLeft: 4, fontWeight: 500 }}>万円</span></span>
-              </div>
-            ))}
-          </div>
-          <Outlook plan={plan} />
+          <CashTop plan={plan} />
         </>
       )}
 
@@ -185,7 +176,6 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
             </section>
           </div>
           <BudgetPanel ctx={ctx} />
-          <CfPanel ctx={ctx} />
         </>
       ) : !ctx.loading && (
         <div className="card empty" style={{ padding: 40 }}>
@@ -194,6 +184,58 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** 残高見込・キャッシュフロー表・見通しグラフ */
+export function CashTop({ plan }: { plan: Plan }) {
+  const ml = (k: string) => `${Number(k.slice(5, 7))}月`;
+  return (
+    <>
+      <div className="cash-top">
+        <div className="stack" style={{ gap: 12 }}>
+          <div className="kpi-dark">
+            <span style={{ fontSize: 12, fontWeight: 600, color: "#C9CBD1" }}>{ml(plan.m1)}末の残高見込</span>
+            <span className="num kpi-big" style={{ fontWeight: 700 }}>{man(plan.end1)}<span style={{ fontSize: 13, marginLeft: 4, color: "#C9CBD1", fontWeight: 500 }}>万円</span></span>
+            {plan.safety > 0 && <span className="num" style={{ fontSize: 12, color: plan.end1 < plan.safety ? "#FFB4B4" : "#C9CBD1" }}>安全ラインまで {plan.end1 >= plan.safety ? "+" : ""}{man(plan.end1 - plan.safety)}万円</span>}
+          </div>
+          <div className="card pad stack kpi-card" style={{ gap: 8 }}>
+            <span className="lbl">現預金残高　{ml(plan.base)}末</span>
+            <span className="num kpi-mid" style={{ fontWeight: 700 }}>{man(plan.cash)}<span className="muted" style={{ fontSize: 13, marginLeft: 4, fontWeight: 500 }}>万円</span></span>
+          </div>
+        </div>
+        <section className="card scroll-x" style={{ minWidth: 0 }}>
+          <div className="row" style={{ padding: "16px 20px 6px" }}><h2 className="h2 grow">キャッシュフロー</h2><span className="muted" style={{ fontSize: 12 }}>単位：万円</span></div>
+          <table className="tbl" style={{ fontSize: 14 }}>
+            <thead>
+              <tr><th rowSpan={2} /><th colSpan={3} className="r" style={{ borderRight: "1px solid #E4E2DC" }}>{ml(plan.m1)}</th><th colSpan={3} className="r">{ml(plan.m2)}</th></tr>
+              <tr>{[0, 1].flatMap((n) => ["入金", "出金", "収支"].map((h, hi) => <th key={`${n}${h}`} className="r" style={n === 0 && hi === 2 ? { borderRight: "1px solid #E4E2DC" } : undefined}>{h}</th>))}</tr>
+            </thead>
+            <tbody>
+              {SECS.map(([k, l], si) => (
+                <tr key={k}>
+                  <td className="nw" style={{ fontWeight: 600 }}>{l}</td>
+                  {plan.cf.flatMap((m, n) => { const x = m[si], net = x.in - x.out; return [
+                    <td key={`${n}i`} className="r num" style={{ color: x.in ? G : "#9A9EA8" }}>{x.in ? man(x.in) : "—"}</td>,
+                    <td key={`${n}o`} className="r num" style={{ color: x.out ? INK : "#9A9EA8" }}>{x.out ? man(x.out) : "—"}</td>,
+                    <td key={`${n}n`} className="r num" style={{ fontWeight: 700, color: net < 0 ? R : INK, ...(n === 0 ? { borderRight: "1px solid #E4E2DC" } : {}) }}>{x.in || x.out ? man(net) : "—"}</td>,
+                  ]; })}
+                </tr>
+              ))}
+              <tr style={{ background: "#FAF9F6" }}>
+                <td style={{ fontWeight: 700 }}>合計</td>
+                {plan.cf.flatMap((m, n) => { const i2 = sum(m, (x) => x.in), o2 = sum(m, (x) => x.out); return [
+                  <td key={`${n}i`} className="r num" style={{ fontWeight: 700, color: G }}>{man(i2)}</td>,
+                  <td key={`${n}o`} className="r num" style={{ fontWeight: 700 }}>{man(o2)}</td>,
+                  <td key={`${n}n`} className="r num" style={{ fontWeight: 700, color: i2 - o2 < 0 ? R : INK, ...(n === 0 ? { borderRight: "1px solid #E4E2DC" } : {}) }}>{man(i2 - o2)}</td>,
+                ]; })}
+              </tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <Outlook plan={plan} />
+    </>
   );
 }
 
@@ -236,62 +278,6 @@ export function Outlook({ plan }: { plan: Plan }) {
         <path d={ws.map((w, i) => `${i ? "L" : "M"}${(L + bw * i + bw / 2).toFixed(1)},${y(w.bal).toFixed(1)}`).join("")} fill="none" stroke={B} strokeWidth={2.5} strokeLinejoin="round" />
         {ws.map((w, i) => <circle key={i} cx={L + bw * i + bw / 2} cy={y(w.bal)} r={3.5} fill={plan.safety && w.bal < plan.safety ? R : B}><title>{`週末残高 ${yen(w.bal)}`}</title></circle>)}
       </svg>
-    </section>
-  );
-}
-
-/** 支出をキャッシュフロー計算書の区分（営業・投資・財務）で見る */
-function CfPanel({ ctx }: { ctx: Ctx }) {
-  const [mi, setMi] = useState(0);
-  const today = new Date();
-  const months = [0, 1, 2].map((i) => new Date(today.getFullYear(), today.getMonth() + i, 1));
-  const v = useMemo(() => {
-    const all = viewPayments(ctx.payments, ctx.banks);
-    const cfMap = payeeCfMap(ctx.payments);
-    const proj = projectFixed(all, new Date(today.getFullYear(), today.getMonth() + 3, 0));
-    const xs = proj.filter((p) => sameMonth(p.d, months[mi]));
-    const total = sum(xs, (p) => p.amount);
-    const secs = CF_SECTIONS.map((sec) => {
-      const mine = xs.filter((p) => cfSectionOf(cfItemOf(p, cfMap)) === sec.key);
-      const items = sec.items.map((it) => ({ it, v: sum(mine.filter((p) => cfItemOf(p, cfMap) === it), (p) => p.amount) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v);
-      return { ...sec, v: sum(mine, (p) => p.amount), n: mine.length, items };
-    });
-    const est = sum(xs.filter((p) => p.est), (p) => p.amount);
-    return { total, secs, est };
-  }, [ctx.payments, ctx.banks, mi]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  return (
-    <section className="card pad stack" style={{ gap: 16 }}>
-      <div className="row wrap" style={{ justifyContent: "space-between", gap: 10 }}>
-        <h2 className="h2">キャッシュフロー区分別の支出</h2>
-        <div className="row" style={{ gap: 4 }} role="group" aria-label="対象月">
-          {months.map((m, i) => (
-            <button key={i} type="button" className={"btn btn-sm" + (mi === i ? " btn-primary" : "")} aria-pressed={mi === i} onClick={() => setMi(i)}>{m.getMonth() + 1}月</button>
-          ))}
-        </div>
-      </div>
-      <div className="row" style={{ height: 12, borderRadius: 999, overflow: "hidden", background: "#F5F4F0" }} role="img" aria-label="区分別の構成比">
-        {v.secs.map((s) => s.v > 0 && <div key={s.key} title={`${s.label} ${yen(s.v)}`} style={{ width: pct(s.v, v.total), height: "100%", background: s.color }} />)}
-      </div>
-      <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12 }}>
-        {v.secs.map((s) => (
-          <div key={s.key} className="stack" style={{ gap: 8, padding: 16, borderRadius: 12, background: "#FAFAF8", border: "1px solid #EFEDE8", minWidth: 0 }}>
-            <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
-              <span className="row" style={{ gap: 6, fontSize: 13, fontWeight: 700 }}><span style={{ width: 10, height: 10, borderRadius: 3, background: s.color, display: "inline-block" }} />{s.label}</span>
-              <span className="muted num" style={{ fontSize: 12 }}>{pct(s.v, v.total)}</span>
-            </div>
-            <span className="num" style={{ fontSize: 22, fontWeight: 700, color: s.v ? "#17191E" : "#9A9EA8" }}>{yen(s.v)}</span>
-            <div className="stack" style={{ gap: 4 }}>
-              {s.items.length === 0 && <span className="muted" style={{ fontSize: 12 }}>該当なし</span>}
-              {s.items.slice(0, 5).map((x) => (
-                <div key={x.it} className="row" style={{ justifyContent: "space-between", gap: 8, fontSize: 12 }}>
-                  <span style={{ color: "#4A4E57" }}>{x.it}</span><span className="num">{yen(x.v)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
     </section>
   );
 }

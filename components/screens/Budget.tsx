@@ -12,6 +12,8 @@ import {
 type Tab = "compare" | "input" | "proposal";
 const K = (cf: string, payee: string) => `${cf}\u0000${payee}`;
 const man = (n: number) => (Math.abs(n) >= 10000 ? `${(n / 10000).toLocaleString("ja-JP", { maximumFractionDigits: 1 })}万` : Math.round(n).toLocaleString("ja-JP"));
+const sen = (v: number, sign = false) => `${v < 0 ? "△" : sign && v > 0 ? "+" : ""}${Math.abs(Math.round(v / 1000)).toLocaleString("ja-JP")}`;
+const tri = (r: number) => `${r < 0 ? "△" : "+"}${Math.abs(r * 100).toFixed(1)}%`;
 const varColor = (a: number, b: number) => (!isLargeVariance(a, b) ? undefined : a > b ? "#9B1C1C" : "#1C6A3E");
 
 export default function Budget({ ctx }: { ctx: Ctx }) {
@@ -148,19 +150,18 @@ function Compare({ ctx, budget, lines, actuals, months, onGoProposal }: {
   return (
     <div className="stack" style={{ gap: 20 }}>
       <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(200px, 100%), 1fr))" }}>
-        <div className="kpi-dark"><span style={{ fontSize: 12, color: "#C9CBD1" }}>年間予算</span><span className="num kpi-mid" style={{ fontWeight: 700 }}>{yen(totB)}</span></div>
-        <div className="card pad stack kpi-card" style={{ gap: 6 }}>
-          <span className="lbl">実績</span><span className="num kpi-mid" style={{ fontWeight: 700 }}>{yen(totDone)}</span>
-          <span className="muted num" style={{ fontSize: 12 }}>同期間予算比 {budgetToDate ? Math.round((totDone / budgetToDate) * 100) : 0}%</span>
-        </div>
-        <div className="card pad stack kpi-card" style={{ gap: 6 }}>
-          <span className="lbl">着地見込</span><span className="num kpi-mid" style={{ fontWeight: 700, color: varColor(totLanding, totB) ?? "#2236B8" }}>{yen(totLanding)}</span>
-        </div>
-        <div className="card pad stack kpi-card" style={{ gap: 6 }}>
-          <span className="lbl">予算差</span>
-          <span className="num kpi-mid" style={{ fontWeight: 700, color: totLanding > totB ? "#9B1C1C" : "#1C6A3E" }}>{totLanding - totB >= 0 ? "+" : ""}{yen(totLanding - totB)}</span>
-          <span className="muted num" style={{ fontSize: 12 }}>{fmtRate(diffRate(totLanding, totB))}</span>
-        </div>
+        {([
+          ["年間予算", sen(totB), "", "#17191E"],
+          ["実績", sen(totDone), `同期間予算比 ${budgetToDate ? Math.round((totDone / budgetToDate) * 100) : 0}%`, "#17191E"],
+          ["着地見込", sen(totLanding), "", "#17191E"],
+          ["予算差", sen(totLanding - totB, true), tri(diffRate(totLanding, totB)), totLanding > totB ? "#C0262D" : "#1C6A3E"],
+        ] as [string, string, string, string][]).map(([l, val, sub, c]) => (
+          <div key={l} className="card pad stack kpi-card" style={{ gap: 6 }}>
+            <span className="lbl">{l}</span>
+            <span className="row" style={{ alignItems: "baseline", gap: 6 }}><span className="num kpi-mid" style={{ fontWeight: 700, color: c }}>{val}</span><span className="muted" style={{ fontSize: 12 }}>千円</span></span>
+            <span className="muted num" style={{ fontSize: 12, minHeight: 16 }}>{sub}</span>
+          </div>
+        ))}
       </div>
 
       <section className="card scroll-x">

@@ -155,13 +155,13 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
         {["s", "g", "o", "cf"].map((k) => {
           const i = it(k), a = A.m[k], ya = A.y[k];
           const chip = (lb: string, b: number | null | undefined) => {
-            if (a == null || b == null || b === 0) return <span className="chip st-auto">{lb} —</span>;
+            if (a == null || b == null || b === 0) return <span className="chip st-auto" style={{ justifyContent: "center", fontSize: 11 }}>{lb} —</span>;
             const c = tone(i, a, b);
-            return <span className="chip" style={{ background: c === C.red ? "#FCE8E8" : c === C.green ? "#E3F3EA" : "#EEEDE9", color: c }}>{lb} {showR(i, a, b)}</span>;
+            return <span className="chip" style={{ justifyContent: "center", fontSize: 11, padding: "0 6px", background: c === C.red ? "#FCE8E8" : c === C.green ? "#E3F3EA" : "#EEEDE9", color: c }}>{lb} {showR(i, a, b)}</span>;
           };
           const yb = B.y?.[k];
           return (
-            <div key={k} className="card stack kpi-card" style={{ gap: 8, padding: "18px 20px" }}>
+            <div key={k} className="card stack kpi-card" style={{ gap: 10, padding: "18px 20px" }}>
               <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
                 <span style={{ fontSize: 13, fontWeight: 700, color: C.mute }}>{i.n}</span>
                 {k === "g" && A.m.gr != null && <span className="num nw" style={{ fontSize: 12, color: C.mute }}>総利益率 <strong style={{ fontSize: 15, color: C.ink }}>{A.m.gr.toFixed(1)}%</strong></span>}
@@ -170,8 +170,8 @@ function View({ ctx, figs, month, months, avail, fy, bud, budget, fetched, state
                 <span className="num kpi-big" style={{ fontWeight: 700, color: a != null && a < 0 ? C.red : C.ink }}>{showV(i, a)}</span>
                 <span className="muted" style={{ fontSize: 12 }}>千円</span>
               </span>
-              <div className="row wrap num" style={{ gap: 6 }}>{chip("予算", B.m?.[k])}{chip("前年", L.m?.[k])}</div>
-              <div className="muted num" style={{ fontSize: 12, borderTop: "1px solid #EFEDE8", paddingTop: 8 }}>
+              <div className="num" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>{chip("予算", B.m?.[k])}{chip("前年", L.m?.[k])}</div>
+              <div className="muted num nw" style={{ fontSize: 12, borderTop: "1px solid #EFEDE8", paddingTop: 8, marginTop: "auto", overflow: "hidden", textOverflow: "ellipsis" }}>
                 {i.stock ? `${mm(month)}末残高` : `累計 ${showV(i, ya)}`}
                 {!i.stock && ya != null && yb != null && yb !== 0 && <span style={{ color: tone(i, ya, yb), fontWeight: 600, marginLeft: 10 }}>予算 {showR(i, ya, yb)}</span>}
               </div>
