@@ -80,7 +80,7 @@ export default function App() {
     const r = u.searchParams.get("mf");
     if (!r) return;
     const msg = u.searchParams.get("mf_msg");
-    if (r === "connected") { toast("マネーフォワードと連携しました"); setScreen("settings"); }
+    if (r === "connected") { toast("マネーフォワードと連携しました"); setScreen("dashboard"); }
     else toast(msg || "マネーフォワード連携に失敗しました", true);
     u.searchParams.delete("mf"); u.searchParams.delete("mf_msg");
     window.history.replaceState(null, "", u.pathname + u.search);
