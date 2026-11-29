@@ -102,3 +102,5 @@ pre.fb{margin:0;overflow-x:auto;color:#D6F5E1;font-family:ui-monospace,'SFMono-R
 .seg>button:hover{color:#17191E}
 .seg>button[aria-selected="true"]{background:#FFFFFF;color:#17191E;box-shadow:0 1px 2px rgba(23,25,30,.08)}
 .btn,.chip,.lbl{white-space:nowrap}
+.exec-top{display:grid;grid-template-columns:minmax(240px,1fr) 1.6fr;gap:24px}
+@media (max-width:860px){.exec-top{grid-template-columns:1fr}}
