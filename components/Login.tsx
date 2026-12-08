@@ -45,7 +45,7 @@ export default function Login() {
     if (error) {
       setErr(mode === "login" && /signups? not allowed|not found|otp_disabled/i.test(error.message)
         ? "未登録のメールアドレスです"
-        : /rate|seconds/i.test(error.message) ? "しばらく時間をおいてお試しください" : error.message);
+        : /rate limit/i.test(error.message) ? "メールの送信が混み合っています。しばらくしてからお試しください" : /seconds/i.test(error.message) ? "しばらく時間をおいてお試しください" : error.message);
     } else setSent(true);
   }
 

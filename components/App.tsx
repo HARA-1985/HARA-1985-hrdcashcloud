@@ -108,8 +108,19 @@ export default function App() {
   const [mfaOk, setMfaOk] = useState<boolean | null>(null);
   useEffect(() => {
     if (!supabaseConfigured()) { setSession(null); return; }
-    sb().auth.getSession().then(({ data }) => setSession(data.session));
     const { data: sub } = sb().auth.onAuthStateChange((_e, s) => setSession(s));
+    // 招待リンク（?token_hash=…&type=invite|magiclink）でのログイン
+    const q = new URLSearchParams(window.location.search);
+    const th = q.get("token_hash"), ty = q.get("type");
+    if (th && (ty === "invite" || ty === "magiclink")) {
+      window.history.replaceState(null, "", window.location.pathname);
+      sb().auth.verifyOtp({ token_hash: th, type: ty }).then(({ data, error }) => {
+        if (error) { toast("リンクの期限が切れています。メールアドレスでログインしてください", true); sb().auth.getSession().then(({ data: d }) => setSession(d.session)); }
+        else setSession(data.session);
+      });
+    } else {
+      sb().auth.getSession().then(({ data }) => setSession(data.session));
+    }
     return () => sub.subscription.unsubscribe();
   }, []);
 

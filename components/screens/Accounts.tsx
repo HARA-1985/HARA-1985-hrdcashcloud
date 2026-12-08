@@ -31,6 +31,7 @@ export default function Accounts({ ctx }: { ctx: Ctx }) {
   const [inviteCo, setInviteCo] = useState<string>(ctx.company.id);
   const [inviteRole, setInviteRole] = useState<Role>("member");
   const [busy, setBusy] = useState(false);
+  const [issued, setIssued] = useState<{ email: string; link: string; company: string } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -60,10 +61,12 @@ export default function Accounts({ ctx }: { ctx: Ctx }) {
   async function invite(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    const r = await authedPost("/api/invite", { email: email.trim(), role: inviteRole, companyId: inviteCo });
+    const r = await authedPost<{ link?: string | null }>("/api/invite", { email: email.trim(), role: inviteRole, companyId: inviteCo });
     setBusy(false);
-    if (!r.ok) ctx.toast(r.error ?? "招待できませんでした", true);
-    else { ctx.toast("招待しました"); setEmail(""); load(); }
+    if (!r.ok) { ctx.toast(r.error ?? "招待できませんでした", true); return; }
+    const company = cos.find((c) => c.id === inviteCo)?.name ?? ctx.company.name;
+    if (r.link) setIssued({ email: email.trim(), link: r.link, company });
+    ctx.toast("招待しました"); setEmail(""); load();
   }
 
   return (
@@ -81,15 +84,26 @@ export default function Accounts({ ctx }: { ctx: Ctx }) {
           <div className="row wrap" style={{ gap: 10, alignItems: "flex-end" }}>
             <label className="field" style={{ flex: "1 1 220px" }}><span>会社</span>
               <select className="inp" value={inviteCo} onChange={(e) => setInviteCo(e.target.value)}>
-                {cos.map((c) => <option key={c.id} value={c.id}>{c.kind === "client" ? "" : "◆ "}{c.name}</option>)}
+                {cos.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
             </label>
             <label className="field" style={{ flex: "1 1 240px" }}><span>メールアドレス</span><input className="inp" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" /></label>
             <label className="field" style={{ width: 150 }}><span>権限</span>
               <select className="inp" value={inviteRole} onChange={(e) => setInviteRole(e.target.value as Role)}>{(Object.keys(ROLE_LABEL) as Role[]).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}</select>
             </label>
-            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "送信中…" : "招待"}</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? "発行中…" : "招待"}</button>
           </div>
+          {issued && (
+            <div className="stack" style={{ gap: 8, marginTop: 14, padding: 14, borderRadius: 12, background: "#F7F8FE", border: "1px solid #DDE2FA" }}>
+              <div className="row wrap" style={{ gap: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 700 }} className="grow">{issued.email} の招待リンク</span>
+                <button type="button" className="btn btn-sm" onClick={async () => { await navigator.clipboard.writeText(issued.link); ctx.toast("コピーしました"); }}>コピー</button>
+                <a className="btn btn-sm btn-primary" href={`mailto:${issued.email}?subject=${encodeURIComponent(`${issued.company}　HRD資金繰りクラウドへの招待`)}&body=${encodeURIComponent(`HRD資金繰りクラウドに招待しました。下のリンクを開くとログインできます（1回限り有効）。\n\n${issued.link}\n\n期限が切れた場合は https://studio.cpa-hara.com からログインしてください。`)}`}>メールで送る</a>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setIssued(null)} aria-label="閉じる">閉じる</button>
+              </div>
+              <input className="inp num" readOnly value={issued.link} onFocus={(e) => e.currentTarget.select()} style={{ fontSize: 12 }} />
+            </div>
+          )}
         </form>
       )}
 
