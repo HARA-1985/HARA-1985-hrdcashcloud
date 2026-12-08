@@ -106,3 +106,5 @@ pre.fb{margin:0;overflow-x:auto;color:#D6F5E1;font-family:ui-monospace,'SFMono-R
 .seg-dark>button{flex:1;color:#C9CBD1}
 .seg-dark>button:hover{color:#FFFFFF}
 .seg-dark>button[aria-selected="true"]{background:#FFFFFF;color:#17191E}
+.cash-top{display:grid;grid-template-columns:minmax(260px,1fr) 2fr;gap:12px}
+@media (max-width:960px){.cash-top{grid-template-columns:1fr}}
