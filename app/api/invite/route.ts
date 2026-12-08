@@ -13,18 +13,17 @@ export async function POST(req: Request) {
   if ("error" in a) return json({ error: a.error }, a.status);
   if (a.role !== "owner") return json({ error: "メンバーの招待はオーナーのみできます" }, 403);
 
-  const origin = req.headers.get("origin") ?? new URL(req.url).origin;
-  let userId: string | undefined;
+  const origin = process.env.APP_ORIGIN || (req.headers.get("origin") ?? new URL(req.url).origin);
+  // メールは送らず、ログイン用のリンクを発行して招待した人が自分で渡す（メール送信の上限に左右されない）
   const { data: existing } = await a.admin.from("profiles").select("id").ilike("email", email).maybeSingle();
-  if (existing) {
-    userId = existing.id;
-  } else {
-    const inv = await a.admin.auth.admin.inviteUserByEmail(email, { redirectTo: origin });
-    if (inv.error || !inv.data.user) return json({ error: "招待に失敗しました：" + (inv.error?.message ?? "") }, 400);
-    userId = inv.data.user.id;
-  }
+  const gen = await a.admin.auth.admin.generateLink({ type: existing ? "magiclink" : "invite", email, options: { redirectTo: origin } });
+  if (gen.error || !gen.data.user) return json({ error: "招待リンクを発行できませんでした：" + (gen.error?.message ?? "") }, 400);
+  const userId = existing?.id ?? gen.data.user.id;
+  // PKCE のクライアントでも使えるよう、トークンのハッシュをアプリに渡して画面側で確認する
+  const p = gen.data.properties;
+  const link = p?.hashed_token ? `${origin}/?token_hash=${encodeURIComponent(p.hashed_token)}&type=${p.verification_type === "invite" ? "invite" : "magiclink"}` : null;
   const { error } = await a.admin.from("memberships").upsert({ company_id: body.companyId, user_id: userId, role });
   if (error) return json({ error: error.message }, 400);
   await a.admin.from("audit_logs").insert({ company_id: body.companyId, actor: a.user.id, action: "insert", table_name: "memberships", detail: { email, role } });
-  return json({ ok: true });
+  return json({ ok: true, link, existing: !!existing });
 }
