@@ -3,8 +3,8 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "HRD資金繰りクラウド",
-  description: "支払予定・請求書・立替経費・カード明細・FBデータをひとつに。HRD総合事務所",
-  robots: { index: false, follow: false },
+  description: "マネーフォワード クラウドのデータで、予算管理と資金繰り管理をひとつの画面に。HRD総合事務所",
+  robots: { index: true, follow: true },
 };
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#17191E" };

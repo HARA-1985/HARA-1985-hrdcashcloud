@@ -12,8 +12,9 @@ const SIGNUP: Record<SignupKind, { title: string; lead: string }> = {
 
 /** URL の ?signup= から初期状態を決める（LP の導線用：client / firm / 1） */
 function fromUrl(): { mode: Mode; kind: SignupKind | null } {
-  const v = new URL(window.location.href).searchParams.get("signup");
-  if (!v) return { mode: "login", kind: null };
+  const q = new URL(window.location.href).searchParams;
+  if (!q.has("signup")) return { mode: "login", kind: null };
+  const v = q.get("signup");
   if (v === "client") return { mode: "signup", kind: "client" };
   if (v === "firm" || v === "accounting_firm") return { mode: "signup", kind: "accounting_firm" };
   return { mode: "signup", kind: null };
@@ -63,13 +64,13 @@ export default function Login() {
   return (
     <div className="login-wrap">
       <form className="login" onSubmit={submit} style={{ maxWidth: mode === "signup" && !kind ? 560 : 420 }}>
-        <div className="row" style={{ gap: 10 }}>
+        <a href="/" className="row" style={{ gap: 10, textDecoration: "none", color: "inherit" }} aria-label="トップへ">
           <div className="logo" style={{ color: "#fff" }}>HRD</div>
           <div className="stack" style={{ gap: 2 }}>
             <strong style={{ fontSize: 16 }}>HRD資金繰りクラウド</strong>
             <span className="muted" style={{ fontSize: 12 }}>HRD総合事務所</span>
           </div>
-        </div>
+        </a>
 
         {sent ? (
           <p style={{ lineHeight: 1.8, margin: 0 }}>

@@ -12,6 +12,7 @@ import { MfaChallenge } from "./Mfa";
 import type { Ctx, Screen } from "./ctx";
 import Dashboard from "./screens/Dashboard";
 import Cash from "./screens/Cash";
+import Landing from "./Landing";
 import Monthly from "./screens/Monthly";
 import Schedule from "./screens/Schedule";
 import Upload from "./screens/Upload";
@@ -31,6 +32,12 @@ type Mode = "budget" | "cash";
 const NAV_MODE: Record<Mode, [Screen, string][]> = {
   budget: [["dashboard", "ダッシュボード"], ["budget", "予算"]],
   cash: [["cash", "ダッシュボード"], ["schedule", "支払予定"], ["monthly", "月別推移"], ["invoice", "書類の登録"], ["fb", "FBデータ"]],
+};
+/** ログイン画面を出すか（サービスページのボタン、招待リンク、ログインの戻り） */
+const wantsLogin = () => {
+  if (typeof window === "undefined") return false;
+  const q = new URLSearchParams(window.location.search);
+  return ["login", "signup", "token_hash", "code", "error", "mf"].some((k) => q.has(k)) || window.location.hash.includes("access_token");
 };
 const REGISTER: Screen[] = ["invoice", "expense", "card"];
 const modeOf = (s: Screen): Mode | null => (NAV_MODE.budget.some(([k]) => k === s) ? "budget" : NAV_MODE.cash.some(([k]) => k === s) || REGISTER.includes(s) ? "cash" : null);
@@ -275,7 +282,7 @@ export default function App() {
     return <div className="login-wrap"><div className="login"><h1 style={{ fontSize: 20 }}>設定が必要です</h1><p className="muted">環境変数 NEXT_PUBLIC_SUPABASE_URL と NEXT_PUBLIC_SUPABASE_ANON_KEY を設定してください。</p></div></div>;
   }
   if (session === undefined) return <div className="login-wrap" aria-busy="true" />;
-  if (!session) return <Login />;
+  if (!session) return wantsLogin() ? <Login /> : <Landing />;
   if (mfaOk === null) return <div className="login-wrap" aria-busy="true" />;
   if (!mfaOk) return <MfaChallenge onVerified={() => { setMfaOk(true); }} onSignOut={() => sb().auth.signOut()} />;
   if (orgLoaded && !isHrd && switchable.length === 0) {
