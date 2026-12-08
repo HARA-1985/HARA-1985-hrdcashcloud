@@ -31,7 +31,7 @@ export default function Accounts({ ctx }: { ctx: Ctx }) {
   const [inviteCo, setInviteCo] = useState<string>(ctx.company.id);
   const [inviteRole, setInviteRole] = useState<Role>("member");
   const [busy, setBusy] = useState(false);
-  const [issued, setIssued] = useState<{ email: string; link: string; company: string } | null>(null);
+  const [issued, setIssued] = useState<{ email: string; link: string; company: string; sent: boolean } | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -54,19 +54,20 @@ export default function Accounts({ ctx }: { ctx: Ctx }) {
     if (error) ctx.toast(error.message, true); else { ctx.toast("権限を変更しました"); load(); }
   }
   async function remove(r: Member) {
-    if (!window.confirm(`${r.email} を ${r.company_name} から外しますか？`)) return;
+    if (!window.confirm(`${r.email} の ${r.company_name} へのアクセスを削除しますか？\nアカウントは残り、あとから招待し直せます。`)) return;
     const { error } = await sb().from("memberships").delete().eq("company_id", r.company_id).eq("user_id", r.user_id);
-    if (error) ctx.toast(error.message, true); else { ctx.toast("メンバーから外しました"); load(); }
+    if (error) ctx.toast(error.message, true); else { ctx.toast("アクセスを削除しました"); load(); }
   }
   async function invite(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    const r = await authedPost<{ link?: string | null }>("/api/invite", { email: email.trim(), role: inviteRole, companyId: inviteCo });
+    const r = await authedPost<{ link?: string | null; sent?: boolean; mailError?: string | null }>("/api/invite", { email: email.trim(), role: inviteRole, companyId: inviteCo });
     setBusy(false);
     if (!r.ok) { ctx.toast(r.error ?? "招待できませんでした", true); return; }
     const company = cos.find((c) => c.id === inviteCo)?.name ?? ctx.company.name;
-    if (r.link) setIssued({ email: email.trim(), link: r.link, company });
-    ctx.toast("招待しました"); setEmail(""); load();
+    if (r.link) setIssued({ email: email.trim(), link: r.link, company, sent: !!r.sent });
+    ctx.toast(r.sent ? "招待メールを送信しました" : r.mailError ? "メールを送れませんでした。リンクを渡してください" : "招待リンクを発行しました", !r.sent && !!r.mailError);
+    setEmail(""); load();
   }
 
   return (
@@ -96,9 +97,9 @@ export default function Accounts({ ctx }: { ctx: Ctx }) {
           {issued && (
             <div className="stack" style={{ gap: 8, marginTop: 14, padding: 14, borderRadius: 12, background: "#F7F8FE", border: "1px solid #DDE2FA" }}>
               <div className="row wrap" style={{ gap: 8 }}>
-                <span style={{ fontSize: 13, fontWeight: 700 }} className="grow">{issued.email} の招待リンク</span>
+                <span style={{ fontSize: 13, fontWeight: 700 }} className="grow">{issued.sent ? `${issued.email} に招待メールを送信しました` : `${issued.email} の招待リンク`}</span>
                 <button type="button" className="btn btn-sm" onClick={async () => { await navigator.clipboard.writeText(issued.link); ctx.toast("コピーしました"); }}>コピー</button>
-                <a className="btn btn-sm btn-primary" href={`mailto:${issued.email}?subject=${encodeURIComponent(`${issued.company}　HRD資金繰りクラウドへの招待`)}&body=${encodeURIComponent(`HRD資金繰りクラウドに招待しました。下のリンクを開くとログインできます（1回限り有効）。\n\n${issued.link}\n\n期限が切れた場合は https://studio.cpa-hara.com からログインしてください。`)}`}>メールで送る</a>
+                {!issued.sent && <a className="btn btn-sm btn-primary" href={`mailto:${issued.email}?subject=${encodeURIComponent(`${issued.company}　HRD資金繰りクラウドへの招待`)}&body=${encodeURIComponent(`HRD資金繰りクラウドに招待しました。下のリンクを開くとログインできます（1回限り有効）。\n\n${issued.link}\n\n期限が切れた場合は https://studio.cpa-hara.com からログインしてください。`)}`}>メールで送る</a>}
                 <button type="button" className="btn btn-sm btn-ghost" onClick={() => setIssued(null)} aria-label="閉じる">閉じる</button>
               </div>
               <input className="inp num" readOnly value={issued.link} onFocus={(e) => e.currentTarget.select()} style={{ fontSize: 12 }} />
@@ -141,7 +142,7 @@ export default function Accounts({ ctx }: { ctx: Ctx }) {
                 </td>
                 <td><span className={"chip " + (r.mfa_enabled ? "st-ok" : "st-auto")}>{r.mfa_enabled ? "設定済み" : "未設定"}</span></td>
                 <td className="num nw">{r.last_sign_in_at ? new Date(r.last_sign_in_at).toLocaleString("ja-JP") : "—"}</td>
-                <td className="r">{r.user_id !== ctx.userId && <button type="button" className="btn btn-sm btn-ghost" onClick={() => remove(r)}>外す</button>}</td>
+                <td className="r">{r.user_id !== ctx.userId && <button type="button" className="btn btn-sm btn-ghost" onClick={() => remove(r)} style={{ color: "#C0262D" }}>削除</button>}</td>
               </tr>
             ))}</tbody>
           </table>

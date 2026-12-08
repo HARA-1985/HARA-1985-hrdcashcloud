@@ -1,4 +1,8 @@
 import { authorize, json } from "@/lib/server";
+import { mailConfigured, sendMail } from "@/lib/mail";
+
+// Xserver の「SMTP認証の国外アクセス制限」に掛からないよう、東京リージョンで実行する
+export const preferredRegion = "hnd1";
 
 const ROLES = ["owner", "approver", "member", "viewer"];
 
@@ -25,5 +29,16 @@ export async function POST(req: Request) {
   const { error } = await a.admin.from("memberships").upsert({ company_id: body.companyId, user_id: userId, role });
   if (error) return json({ error: error.message }, 400);
   await a.admin.from("audit_logs").insert({ company_id: body.companyId, actor: a.user.id, action: "insert", table_name: "memberships", detail: { email, role } });
-  return json({ ok: true, link, existing: !!existing });
+  // 自社のメールサーバーが設定されていれば招待メールを送る（失敗してもリンクは返す）
+  let sent = false, mailError: string | null = null;
+  if (link && mailConfigured()) {
+    const { data: co } = await a.admin.from("companies").select("name").eq("id", body.companyId).maybeSingle();
+    const name = co?.name ?? "";
+    try {
+      await sendMail(email, `${name}　HRD資金繰りクラウドへの招待`,
+        `${name} の HRD資金繰りクラウドに招待されました。\n\n下のリンクを開くとログインできます（1回限り有効）。\n${link}\n\nリンクの期限が切れた場合は、${origin}/?login からメールアドレスでログインしてください。\n\nHRD総合事務所株式会社`);
+      sent = true;
+    } catch (e) { mailError = (e as Error).message; }
+  }
+  return json({ ok: true, link, existing: !!existing, sent, mailError });
 }
