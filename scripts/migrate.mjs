@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import pg from "pg";
 
-const raw = process.env.POSTGRES_URL_NON_POOLING || process.env.POSTGRES_URL;
+const raw = (process.env.POSTGRES_URL_NON_POOLING || "").trim() || (process.env.POSTGRES_URL || "").trim();
 if (!raw) {
   console.log("[migrate] POSTGRES_URL_NON_POOLING が無いのでスキップします");
   process.exit(0);
