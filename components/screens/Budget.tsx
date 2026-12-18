@@ -1,5 +1,7 @@
 "use client";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import BudgetImport, { ImportedFlow } from "../BudgetImport";
+import { allRows } from "@/lib/pages";
 import type { Ctx } from "../ctx";
 import { sb } from "@/lib/supabase";
 import { yen } from "@/lib/format";
@@ -9,7 +11,10 @@ import {
   isLargeVariance, mkey, mlabel, sumBy, toCsv, ymlabel, type ActualLine, type Budget as BudgetRow, type BudgetLine,
 } from "@/lib/budget";
 
-type Tab = "compare" | "input" | "proposal";
+type Tab = "compare" | "input" | "proposal" | "import";
+
+const readLines = (id: string) => allRows<BudgetLine>((lo,hi) => sb().from("budget_lines")
+  .select("cf_item,payee_name,month,amount", { count: "exact" }).eq("budget_id", id).order("id").range(lo,hi));
 const K = (cf: string, payee: string) => `${cf}\u0000${payee}`;
 const man = (n: number) => (Math.abs(n) >= 10000 ? `${(n / 10000).toLocaleString("ja-JP", { maximumFractionDigits: 1 })}万` : Math.round(n).toLocaleString("ja-JP"));
 const sen = (v: number, sign = false) => `${v < 0 ? "△" : sign && v > 0 ? "+" : ""}${Math.abs(Math.round(v / 1000)).toLocaleString("ja-JP")}`;
@@ -35,12 +40,21 @@ export default function Budget({ ctx }: { ctx: Ctx }) {
   useEffect(() => { loadBudgets(); }, [loadBudgets]);
 
   const sel = budgets.find((b) => b.id === selId) ?? null;
-  const loadLines = useCallback(async () => {
+  const [loadedId, setLoadedId] = useState<string | null>(null);
+  const loadLines = useCallback(async (current: () => boolean = () => true) => {
     if (!selId) { setLines([]); return; }
-    const { data } = await sb().from("budget_lines").select("cf_item,payee_name,month,amount").eq("budget_id", selId).limit(20000);
+    const { data, error } = await readLines(selId);
+    if (!current()) return;
+    if (error) { setLoadedId(null); ctx.toast(error.message, true); return; }
+    setLoadedId(selId);
     setLines(((data as BudgetLine[]) ?? []).map((l) => ({ ...l, month: l.month.slice(0, 10) })));
-  }, [selId]);
-  useEffect(() => { loadLines(); }, [loadLines]);
+  }, [selId, ctx.toast]);
+  useEffect(() => {
+    let active = true;
+    setLoadedId(null); setLines([]);
+    loadLines(() => active);
+    return () => { active = false; };
+  }, [loadLines]);
 
   const fy = sel?.fiscal_year ?? curFy;
   const months = useMemo(() => fyMonths(fy, start), [fy, start]);
@@ -66,15 +80,18 @@ export default function Budget({ ctx }: { ctx: Ctx }) {
         {sel && ctx.canApprove && <button type="button" className="btn btn-sm" onClick={() => approve(sel.status !== "approved")}>{sel.status === "approved" ? "承認を取消" : "承認"}</button>}
         <span className="grow" />
         <div className="seg" role="tablist" aria-label="表示">
-          {([["compare", "比較"], ["input", "入力"], ["proposal", "次年度案"]] as [Tab, string][]).map(([k, l]) => (
+          {([["compare", "比較"], ["input", "入力"], ["proposal", "次年度案"], ...(ctx.canWrite ? [["import", "資料取込"]] : [])] as [Tab, string][]).map(([k, l]) => (
             <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
       </section>
 
+      {tab === "import" && ctx.canWrite && <BudgetImport ctx={ctx} start={start} curFy={curFy}
+        onCreated={(id) => { loadBudgets(id); setTab("input"); }} />}
+      {(tab === "input" || tab === "compare") && sel && <ImportedFlow budget={sel} months={months} />}
       {tab === "compare" && <Compare ctx={ctx} budget={sel} lines={lines} actuals={actuals} months={months} onGoProposal={() => setTab("proposal")} />}
-      {tab === "input" && <Input ctx={ctx} budget={sel} budgets={budgets} lines={lines} months={months} start={start} curFy={curFy}
-        onSaved={() => { loadLines(); loadBudgets(); }} onCreated={(id) => loadBudgets(id || undefined)} />}
+      {tab === "input" && (sel && loadedId !== sel.id ? <div className="card pad">明細を読み込んでいます <button className="btn btn-sm" onClick={() => loadLines()}>再読込</button></div> : <Input ctx={ctx} budget={sel} budgets={budgets} lines={lines} months={months} start={start} curFy={curFy}
+        onSaved={() => { loadLines(); loadBudgets(); }} onCreated={(id) => loadBudgets(id || undefined)} />)}
       {tab === "proposal" && <Proposal ctx={ctx} budgets={budgets} actuals={pastActuals} start={start} curFy={curFy}
         onCreated={(id) => { loadBudgets(id); setTab("input"); }} />}
     </div>
@@ -517,7 +534,8 @@ function Proposal({ ctx, budgets, actuals, start, curFy, onCreated }: {
     let linesToSave: BudgetLine[] = proposal;
     let source: Record<string, unknown> = { method: "actuals", baseFrom: from, baseTo: to, includeSpot, byPayee, roundTo, growth };
     if (copyFrom) {
-      const { data } = await sb().from("budget_lines").select("cf_item,payee_name,month,amount").eq("budget_id", copyFrom).limit(20000);
+      const { data, error } = await readLines(copyFrom);
+      if (error) { ctx.toast(error.message,true); setBusy(false); return; }
       const src = budgets.find((b) => b.id === copyFrom)!;
       const shift = target - src.fiscal_year;
       linesToSave = ((data as BudgetLine[]) ?? []).map((l) => {

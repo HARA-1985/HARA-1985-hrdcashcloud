@@ -36,6 +36,7 @@ export interface Payee {
 export interface Doc {
   id: string; company_id: string; doc_type: "invoice" | "receipt" | "card_statement" | "other";
   file_name: string; mime_type: string | null; size_bytes: number | null; temp_path: string | null;
+  ocr?: unknown; payments?: { id: string }[];
   mf_box_file_id: string | null; mf_box_status: "pending" | "stored" | "failed";
   folder_month: string | null; account_title: string | null; created_at: string;
 }

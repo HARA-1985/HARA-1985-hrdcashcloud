@@ -1,4 +1,5 @@
 "use client";
+import { awaitingPayment } from "@/lib/pending";
 import { useMemo, useState } from "react";
 import type { Ctx } from "../ctx";
 import { parseDate, sum, yen, ymLabel } from "@/lib/format";
@@ -22,9 +23,10 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
       <button type="button" className="btn btn-sm" disabled={busy} onClick={refresh}><Icon name="sync" size={14} />{busy ? "更新中…" : "更新"}</button>
     </div>
   );
-  const m = month ?? months[0] ?? null;
+  const waiting = ctx.docs.filter(awaitingPayment);
+  const m = month === "登録待ち" && waiting.length ? month : month && months.includes(month) ? month : months[0] ?? null;
 
-  const inMonth = ctx.docs.filter((d) => (d.folder_month ?? UNSORTED) === m);
+  const inMonth = m === "登録待ち" ? waiting : ctx.docs.filter((d) => (d.folder_month ?? UNSORTED) === m);
   const accs = [...new Set(inMonth.map((d) => d.account_title ?? "未設定"))];
   const a = acc && accs.includes(acc) ? acc : accs[0] ?? null;
   const files = inMonth.filter((d) => (d.account_title ?? "未設定") === a);
@@ -35,6 +37,7 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
   return (
     <div className="stack" style={{ gap: 16 }}>
       {bar}
+      {waiting.length > 0 && <button aria-pressed={m === "登録待ち"} className={m === "登録待ち" ? "btn btn-primary" : "btn"} style={{ alignSelf: "flex-start" }} onClick={() => { setMonth("登録待ち"); setAcc(null); }}>Boxから取り込み済み・支払予定の登録待ち {waiting.length}件</button>}
       <div className="row wrap" style={{ gap: 8 }}>
         {months.map((x) => (
           <button key={x} type="button" className={"pill" + (x === m ? " is-on" : "")} onClick={() => { setMonth(x); setAcc(null); }}>
@@ -65,7 +68,8 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
                 <td className="num r" style={{ fontWeight: 700 }}>{amountOf(d.id) ? yen(amountOf(d.id)) : "—"}</td>
                 <td><span className={"chip " + (d.mf_box_status === "stored" ? "st-ok" : d.mf_box_status === "failed" ? "st-err" : "st-wait")}>{d.mf_box_status === "stored" ? "保存済" : d.mf_box_status === "failed" ? "失敗" : "保存待ち"}</span></td>
                 <td className="num muted">{new Date(d.created_at).toLocaleDateString("ja-JP")}</td>
-                <td><button type="button" className="btn btn-sm" onClick={() => ctx.openDoc(d.id)}>開く</button></td>
+                <td><button type="button" className="btn btn-sm" onClick={() => ctx.openDoc(d.id)}>開く</button>
+                {ctx.canWrite && awaitingPayment(d) && <button className="btn btn-sm" onClick={() => ctx.go(d.doc_type === "receipt" ? "expense" : "invoice")}>登録待ちを確認</button>}</td>
               </tr>
             ))}
           </tbody>

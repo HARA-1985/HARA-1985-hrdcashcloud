@@ -15,19 +15,25 @@ export async function POST(req: Request) {
   if ("error" in a) return json({ error: a.error }, a.status);
   if (!a.role || a.role === "viewer") return json({ error: "権限がありません" }, 403);
 
+  const page = body.page ?? 1;
+  if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) return json({ error: "ページ指定が不正です" }, 400);
   try {
-    const [{ files, truncated }, { data: imported }] = await Promise.all([
-      listBoxFiles(cfg, a.admin, body.companyId, 40),
-      a.admin.from("documents").select("mf_box_file_id").eq("company_id", body.companyId).not("mf_box_file_id", "is", null),
-    ]);
-    const done = new Set((imported ?? []).map((d) => d.mf_box_file_id as string));
+    const { files, truncated, nextPage } = await listBoxFiles(cfg, a.admin, body.companyId, 8, page);
     const docs = files.filter((f) => f.is_trashed !== true && isDocFile(f) && /^[0-9a-f-]{36}$/i.test(String(f.file_id ?? "")));
+    // 長大な IN 条件や PostgREST の行数上限で、登録済みが未取込に戻らないようにする。
+    const done = new Set<string>();
+    for (let i = 0; i < docs.length; i += 75) {
+      const { data, error } = await a.admin.from("documents").select("mf_box_file_id")
+        .eq("company_id", body.companyId).in("mf_box_file_id", docs.slice(i, i + 75).map((f) => String(f.file_id)));
+      if (error) throw new Error("登録済みの書類を確認できません。更新してください");
+      for (const d of data ?? []) done.add(d.mf_box_file_id);
+    }
     const withFolder = docs.filter((f) => folderPathOf(f) !== null).length;
 
     // 原因調査用：項目名と件数だけを記録（ファイル名・金額などの値は記録しない）
     console.info(JSON.stringify({ tag: "box_folder_scan", company: body.companyId, files: files.length, docs: docs.length, withFolder, truncated, fields: fieldKeys(files) }));
 
-    const items = docs.slice(0, 2000).map((f) => {
+    const items = docs.map((f) => {
       const meta = fromBoxMeta(f);
       const dateRaw = ["transaction_date", "issued_at", "created_at", "uploaded_at", "updated_at"].map((k) => f[k]).find((v) => typeof v === "string") as string | undefined;
       return {
@@ -36,7 +42,7 @@ export async function POST(req: Request) {
         payee: meta.payee ?? null, amount: meta.amount ?? null, date: meta.issue ?? (dateRaw ? dateRaw.slice(0, 10) : null),
       };
     });
-    return json({ ok: true, items, truncated, totalFiles: files.length, folderSupported: withFolder > 0, fields: withFolder > 0 ? undefined : fieldKeys(files) });
+    return json({ ok: true, items, truncated, nextPage, totalFiles: files.length, folderSupported: withFolder > 0, fields: withFolder > 0 ? undefined : fieldKeys(files) });
   } catch (e) {
     console.error(JSON.stringify({ tag: "box_folder_error", company: body.companyId, message: (e as Error).message.slice(0, 300) }));
     return json({ error: (e as Error).message }, e instanceof MfNotConnected || e instanceof BoxScopeMissing ? 409 : 502);

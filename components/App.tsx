@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { sb, supabaseConfigured } from "@/lib/supabase";
 import { KIND_LABEL, isFirmKind, type AccessStatus, type BankAccount, type CardTx, type Company, type Doc, type FirmClient, type Membership, type MfConnection, type Payee, type Payment, type Profile, type Role } from "@/lib/types";
+import { allRows } from "@/lib/pages";
 import { todayLabel } from "@/lib/format";
 import Icon from "./Icon";
 import Login from "./Login";
@@ -183,24 +184,31 @@ export default function App() {
   useEffect(() => { loadOrg(); }, [loadOrg]);
 
   /* --- 会社のデータ --- */
+  const generation = useRef(0);
+  const [loadedCompany, setLoadedCompany] = useState("");
   const reload = useCallback(async () => {
     if (!cid) return;
+    const request = ++generation.current;
     setLoading(true);
     const c = sb();
     const [pay, bk, pe, dc, cd, mfc] = await Promise.all([
-      c.from("payments").select("*").eq("company_id", cid).neq("status", "cancelled").order("due_date"),
+      allRows<Payment>((lo, hi) => c.from("payments").select("*", { count: "exact" }).eq("company_id", cid)
+        .neq("status", "cancelled").order("due_date").order("id").range(lo, hi)),
       c.from("bank_accounts").select("*").eq("company_id", cid).order("created_at"),
       c.from("payees").select("*").eq("company_id", cid).order("name"),
-      c.from("documents").select("*").eq("company_id", cid).order("created_at", { ascending: false }),
+      allRows<Doc>((lo, hi) => c.from("documents").select("*,payments(id)", { count: "exact" }).eq("company_id", cid)
+        .order("created_at", { ascending: false }).order("id").range(lo, hi)),
       c.from("card_transactions").select("*").eq("company_id", cid).order("used_on", { ascending: false }).limit(200),
       c.from("mf_connections").select("*").eq("company_id", cid).maybeSingle(),
     ]);
+    if (request !== generation.current) return;
+    setLoadedCompany(cid);
     const err = [pay, bk, pe, dc, cd].find((r) => r.error);
     if (err?.error) toast("読み込みに失敗しました：" + err.error.message, true);
-    setPayments((pay.data as Payment[]) ?? []);
+    setPayments((prev) => pay.data ?? prev.filter((p) => p.company_id === cid));
     setBanks((bk.data as BankAccount[]) ?? []);
     setPayees((pe.data as Payee[]) ?? []);
-    setDocs((dc.data as Doc[]) ?? []);
+    setDocs((prev) => dc.data ?? prev.filter((d) => d.company_id === cid));
     setCards((cd.data as CardTx[]) ?? []);
     setMf((mfc.data as MfConnection) ?? null);
     setLoading(false);
@@ -241,10 +249,12 @@ export default function App() {
     return {
       userId: session.user.id, me, company, role, isHrd, companies, firmClients, access, selectCompany,
       canWrite: role !== "viewer", canApprove: role === "owner" || role === "approver", isOwner: role === "owner",
-      payments, banks, payees, docs, cards, mf, loading, q,
+      payments: loadedCompany === cid ? payments : [], banks: loadedCompany === cid ? banks : [],
+      payees: loadedCompany === cid ? payees : [], docs: loadedCompany === cid ? docs : [],
+      cards: loadedCompany === cid ? cards : [], mf: loadedCompany === cid ? mf : null, loading, q,
       reload, reloadOrg: loadOrg, toast, go: setScreen, openDoc: setDocId, setPayments,
     };
-  }, [session, company, role, me, isHrd, companies, firmClients, access, selectCompany, payments, banks, payees, docs, cards, mf, loading, q, reload, loadOrg, toast]);
+  }, [loadedCompany, cid, session, company, role, me, isHrd, companies, firmClients, access, selectCompany, payments, banks, payees, docs, cards, mf, loading, q, reload, loadOrg, toast]);
 
   // 期限切れのときは業務画面を開かず、お申し込み画面へ
   const view: Screen = expired && !ALWAYS_OPEN.includes(screen) ? "billing" : screen;
@@ -391,7 +401,7 @@ export default function App() {
         )}
         {ctx && view === "monthly" && <Monthly ctx={ctx} />}
         {ctx && view === "schedule" && <Schedule ctx={ctx} />}
-        {ctx && (view === "invoice" || view === "expense") && <Upload key={view} ctx={ctx} mode={view} />}
+        {ctx && (view === "invoice" || view === "expense") && <Upload key={ctx.company.id + view} ctx={ctx} mode={view} />}
         {ctx && view === "card" && <Cards ctx={ctx} />}
         {ctx && view === "fb" && <Fb ctx={ctx} />}
         {ctx && view === "folders" && <Folders ctx={ctx} />}
@@ -399,7 +409,7 @@ export default function App() {
         {ctx && view === "clients" && <Clients ctx={ctx} />}
         {ctx && view === "billing" && <Billing ctx={ctx} />}
         {ctx && view === "admin" && isHrd && <Admin ctx={ctx} />}
-        {ctx && view === "budget" && <Budget ctx={ctx} />}
+        {ctx && view === "budget" && <Budget key={ctx.company.id} ctx={ctx} />}
         {ctx && view === "accounts" && ctx.isOwner && <Accounts ctx={ctx} />}
       </main>
 
