@@ -18,7 +18,7 @@ export async function POST(req: Request) {
   const page = body.page ?? 1;
   if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) return json({ error: "ページ指定が不正です" }, 400);
   try {
-    const { files, truncated, nextPage } = await listBoxFiles(cfg, a.admin, body.companyId, 8, page);
+    const { files, pages, truncated, nextPage } = await listBoxFiles(cfg, a.admin, body.companyId, 8, page);
     const docs = files.filter((f) => f.is_trashed !== true && isDocFile(f) && /^[0-9a-f-]{36}$/i.test(String(f.file_id ?? "")));
     // 長大な IN 条件や PostgREST の行数上限で、登録済みが未取込に戻らないようにする。
     const done = new Set<string>();
@@ -37,7 +37,7 @@ export async function POST(req: Request) {
       const meta = fromBoxMeta(f);
       const dateRaw = ["transaction_date", "issued_at", "created_at", "uploaded_at", "updated_at"].map((k) => f[k]).find((v) => typeof v === "string") as string | undefined;
       return {
-        id: String(f.file_id), name: String(f.file_name ?? ""), size: Number(f.content_length ?? 0),
+        id: String(f.file_id), page: pages.get(String(f.file_id)), name: String(f.file_name ?? ""), size: Number(f.content_length ?? 0),
         folder: folderPathOf(f) ?? "", imported: done.has(String(f.file_id)),
         payee: meta.payee ?? null, amount: meta.amount ?? null, date: meta.issue ?? (dateRaw ? dateRaw.slice(0, 10) : null),
       };

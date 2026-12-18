@@ -228,7 +228,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
 }
 
 /* ---------- クラウドBoxから取り込む（フォルダをクリックで選ぶ） ---------- */
-interface BoxItem { id: string; name: string; size: number; date: string | null; folder: string; imported: boolean; blocked?: boolean; payee?: string | null; amount?: number | null }
+interface BoxItem { id: string; page?: number; name: string; size: number; date: string | null; folder: string; imported: boolean; blocked?: boolean; payee?: string | null; amount?: number | null }
 type ImportResult = { fileId: string; ok: boolean; docId?: string; fileName?: string; message?: string; internal?: boolean; exists?: boolean; extracted?: Ex };
 
 const LAST_FOLDER_KEY = "hrd.boxFolder.v2";
@@ -315,11 +315,11 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
   const pending = files.filter((f) => !f.imported);
   const crumbs = cur ? cur.split("/") : [];
 
+  const pagesFor = (ids: string[]) => Object.fromEntries((all ?? []).filter(it => ids.includes(it.id)).map(it => [it.id, it.page]));
   async function check(id: string) {
     setBusy(true); setReport("原本の取得と保管先を確認しています…");
-    const { j } = await call("/api/mf/box/import", { companyId: ctx.company.id, fileIds: [id], docType, checkOnly: true });
-    setReport(j.results?.[0]?.internal ? "原本はBoxの取得制限があります。「原本リンクで登録」を利用してください。保存はしていません。" :
-      j.results?.[0]?.message ?? j.error ?? "確認できませんでした");
+    const { j } = await call("/api/mf/box/import", { companyId: ctx.company.id, fileIds: [id], pages: pagesFor([id]), docType, checkOnly: true });
+    setReport(j.results?.[0]?.message ?? j.error ?? "確認できませんでした");
     setBusy(false);
   }
   async function importIds(ids: string[], linkOnly = false) {
@@ -330,7 +330,7 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
     for (let i = 0; i < ids.length; i += 3) {
       const batch = ids.slice(i, i + 3);
       setProgress(`取り込み中… ${Math.min(i + batch.length, ids.length)} / ${ids.length}件`);
-      const { ok, j } = await call("/api/mf/box/import", { companyId: ctx.company.id, fileIds: batch, docType, linkOnly });
+      const { ok, j } = await call("/api/mf/box/import", { companyId: ctx.company.id, fileIds: batch, pages: pagesFor(batch), docType, linkOnly });
       if (!ok) { firstErr = j.error ?? "取り込めませんでした"; ngN += ids.length - i; break; }
       const res = (j.results ?? []) as ImportResult[];
       const good = res.filter((r) => r.ok && r.docId).map((r) => ({ docId: r.docId!, fileName: r.fileName ?? "", extracted: r.extracted }));

@@ -7,6 +7,7 @@ export type BoxFile = Record<string, unknown>;
 /** Box一覧をページ順にたどって取得（最大 maxPages ページ） */
 export async function listBoxFiles(cfg: MfConfig, admin: SupabaseClient, companyId: string, maxPages = 30, startPage = 1) {
   const files: BoxFile[] = [];
+  const pages = new Map<string, number>();
   let page = startPage, truncated = false;
   for (let i = 0; i < maxPages; i++) {
     const res = await boxRequest(cfg, admin, companyId, page === 1 ? "" : `?page=${page}`);
@@ -14,12 +15,13 @@ export async function listBoxFiles(cfg: MfConfig, admin: SupabaseClient, company
     const j = (await res.json()) as { files?: BoxFile[]; pagination?: { next_page?: number | null } };
     if (!Array.isArray(j.files)) throw new Error("Boxの一覧形式が変わりました。管理者にお知らせください");
     files.push(...j.files);
+    for (const f of j.files) pages.set(String(f.file_id), page);
     const next = Number(j.pagination?.next_page);
     if (j.pagination?.next_page != null && (!Number.isSafeInteger(next) || next <= page)) throw new Error("Boxの次ページが不正です");
     if (!next || next <= page) { truncated = false; break; }
     page = next; truncated = true;
   }
-  return { files, truncated, nextPage: truncated ? page : null };
+  return { files, pages, truncated, nextPage: truncated ? page : null };
 }
 
 const norm = (s: string) => s.normalize("NFKC").replace(/\s+/g, "").replace(/[\\／]/g, "/").replace(/^\/+|\/+$/g, "");

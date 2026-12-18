@@ -79,7 +79,7 @@ const path = "https://local.test/api";
 const req = (body:object) => new Request(path, { method:"POST", headers:{authorization:"Bearer test"}, body:JSON.stringify({companyId, fileIds:[fid], ...body}) });
 test("Boxの認可・ページ送り・非公開バケット・取得テスト・原本保存・原本リンク・重複を検証",async (t)=>{
   Object.assign(process.env, {NEXT_PUBLIC_SUPABASE_URL:"https://example.supabase.co", SUPABASE_SERVICE_ROLE_KEY:"test", MF_CLIENT_ID:"test", MF_CLIENT_SECRET:"test"});
-  let role="viewer", duplicate=false, deny=false, misconfigured=false, downloads=0, uploads=0, writes=0;
+  let role="viewer", duplicate=false, deny=false, denyMeta=false, misconfigured=false, downloads=0, uploads=0, writes=0;
   let stored:Record<string,unknown>={};
   const file={ file_id:fid,file_name:"_【0115振込】テスト請求書(2000円).pdf",content_length:9,uploaded_at:"2026-12-01" };
   const json=Response.json.bind(Response);
@@ -98,7 +98,8 @@ test("Boxの認可・ページ送り・非公開バケット・取得テスト�
     }
     if (p==="/rest/v1/audit_logs") { writes++; return json({}); }
     if (p==="/v1/files" && u.searchParams.get("page")==="41") return json({files:[file],pagination:{next_page:null}});
-    if (p==="/v1/files/"+fid) return json({file});
+    if (p==="/v1/files" && u.searchParams.get("page")==="42") return json({files:[],pagination:{next_page:null}});
+    if (p==="/v1/files/"+fid) return denyMeta ? json({errors:[{code:"INTERNAL_FILE_ACCESS_NOT_ALLOWED"}]},{status:403}) : json({file});
     if (p.endsWith("/download")) {
       downloads++;
       if (deny) return json({errors:[{code:"INTERNAL_FILE_ACCESS_NOT_ALLOWED"}]},{status:403});
@@ -110,6 +111,7 @@ test("Boxの認可・ページ送り・非公開バケット・取得テスト�
   role="member";
   const list=await (await folder(req({page:41}))).json();
   assert.equal(list.items?.[0]?.id,fid,JSON.stringify(list));
+  assert.equal(list.items[0].page,41);
   const run=async (opts:object)=> (await (await box(req(opts))).json()).results[0];
   assert.equal((await run({checkOnly:true})).ok,true);
   assert.equal(writes+uploads,0);
@@ -124,6 +126,21 @@ test("Boxの認可・ページ送り・非公開バケット・取得テスト�
   assert.equal(stored.temp_path,null);
   assert.equal(stored.company_id,companyId);
   assert.equal(downloads,2);
+  const before=writes;
+  assert.match((await run({checkOnly:true})).message,/ファイル情報は取得できました/);
+  denyMeta=true;
+  const pages={[fid]:41};
+  assert.match((await run({checkOnly:true,pages})).message,/一覧で書類を確認/);
+  assert.equal(writes,before);
+  assert.equal((await run({linkOnly:true,pages:{[fid]:42}})).ok,false);
+  assert.equal((await run({linkOnly:true,pages:{[fid]:"41"}})).ok,false);
+  const viaList=await run({linkOnly:true,pages,file_name:"ignored.pdf"});
+  assert.equal(viaList.ok,true);
+  assert.equal(stored.file_name,file.file_name);
+  assert.equal(stored.temp_path,null);
+  assert.equal(uploads,0);
+  assert.equal(downloads,3);
+  denyMeta=false;
   deny=false;
   assert.equal((await run({docType:"receipt"})).ok,true);
   assert.equal(uploads,1);

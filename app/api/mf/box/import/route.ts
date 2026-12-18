@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { authorize, json } from "@/lib/server";
+import { listBoxFiles, type BoxFile } from "@/lib/box-list";
 import { parseBoxName } from "@/lib/boxname";
 import { extractInvoice, fromBoxMeta, type Extracted } from "@/lib/extract";
 import { BoxInternalFile, BoxScopeMissing, MfApiError, MfNotConnected, boxDownload, boxErrorCode, boxRequest, mfConfig } from "@/lib/mf";
@@ -30,25 +31,52 @@ export async function POST(req: Request) {
 
   const results: { fileId: string; ok: boolean; docId?: string; fileName?: string; message?: string; internal?: boolean; extracted?: Extracted; linked?: boolean; exists?: boolean }[] = [];
   const checkOnly = body.checkOnly === true;
-  const linkOnly = body.linkOnly === true;
+  const linkOnly = !checkOnly && body.linkOnly === true;
+  const pageCache = new Map<number, BoxFile[]>();
   const bucket = await a.admin.storage.getBucket("inbox");
   const privateBucket = !!bucket.data && bucket.data.public === false;
   if (checkOnly && ids.length !== 1) return json({ error: "確認する資料を1件選択してください" }, 400);
   const { data: co } = await a.admin.from("companies").select("name").eq("id", body.companyId).single();
   const ownNames = [co?.name ?? ""].filter(Boolean);
   for (const fid of ids) {
+    let verifiedLink = false;
     try {
       const { data: exists, error: lookupError } = await a.admin.from("documents").select("id").eq("company_id", body.companyId).eq("mf_box_file_id", fid).maybeSingle();
       if (lookupError) throw new Error("取込済みの確認に失敗しました");
       if (exists) { results.push({ fileId: fid, ok: false, exists: true, message: "取り込み済みです" }); continue; }
-      const meta = await boxRequest(cfg, a.admin, body.companyId, `/${fid}`);
-      if (!meta.ok) throw new MfApiError(meta.status, (await boxErrorCode(meta)) || "ファイル情報を取得できませんでした");
-      const mj = (await meta.json()) as Record<string, unknown> & { file?: Record<string, unknown> };
-      const f = (mj.file ?? mj) as Record<string, unknown>;
+      let f: BoxFile;
+      let listOnly = false;
+      try {
+        const meta = await boxRequest(cfg, a.admin, body.companyId, `/${fid}`);
+        if (!meta.ok) throw new MfApiError(meta.status, (await boxErrorCode(meta)) || "ファイル情報を取得できませんでした");
+        const mj = (await meta.json()) as BoxFile & { file?: BoxFile };
+        f = mj.file ?? mj;
+      } catch (e) {
+        // 他サービス由来の原本は個別情報も取得できないことがある。
+        // リンク用に同じ会社の一覧を再確認する。クライアントからはページ番号だけを受け取る。
+        if (!(e instanceof BoxInternalFile) || !(linkOnly || checkOnly)) throw e;
+        const page = body.pages?.[fid];
+        if (!Number.isSafeInteger(page) || page < 1 || page > 1000000) throw new Error("Boxの書類一覧を更新し、再選択してください");
+        let files = pageCache.get(page);
+        if (!files) {
+          files = (await listBoxFiles(cfg, a.admin, body.companyId, 1, page)).files;
+          pageCache.set(page, files);
+        }
+        const match = files.find(item => item.file_id === fid);
+        if (!match) throw new Error("Boxの一覧が変わりました。更新して書類を再選択してください");
+        f = match;
+        listOnly = true;
+      }
       if (String(f.file_id ?? "") !== fid) throw new Error("Boxの応答が要求と一致しません");
       if (f.is_trashed === true) throw new Error("ゴミ箱にあるファイルです");
-      if (Number(f.content_length ?? 0) > MAX_BYTES && !linkOnly) throw new Error("20MBを超えるため原本リンクで登録してください");
       const name = String(f.file_name ?? "box-file").replace(/[\x00-\x1f\x7f/\\]/g, "_").slice(0, 200);
+      verifiedLink = /\.(pdf|png|jpe?g|heic|webp)$/i.test(name);
+      if ((linkOnly || listOnly) && !verifiedLink) throw new Error("PDF・画像を選んでください");
+      if (listOnly && checkOnly) {
+        results.push({ fileId: fid, ok: false, internal: true, message: "Boxの原本と個別情報は取得制限があります。一覧で書類を確認できました。「原本リンクで登録」を利用してください。保存はしていません。" });
+        continue;
+      }
+      if (Number(f.content_length ?? 0) > MAX_BYTES && !linkOnly) throw new Error("20MBを超えるため原本リンクで登録してください");
 
       let path: string | null = null;
       let size = Number(f.content_length) || null;
@@ -56,7 +84,6 @@ export async function POST(req: Request) {
       let extracted: Extracted | undefined;
       // Boxの本人認証済みメタデータのみで原本へのリンクを登録することもできる。
       if (linkOnly) {
-        if (!/\.(pdf|png|jpe?g|heic|webp)$/i.test(name)) throw new Error("PDF・画像を選んでください");
         if (docType === "invoice") extracted = { ...fromBoxMeta(f), method: "box" };
       } else {
         if (!privateBucket) throw new Error("非公開の一時保管先 inbox を確認できません。原本リンクで登録できます");
@@ -103,7 +130,11 @@ export async function POST(req: Request) {
       }
       results.push({ fileId: fid, ok: true, docId: doc.id, fileName: name, extracted, linked: linkOnly });
     } catch (e) {
-      results.push({ fileId: fid, ok: false, message: (e as Error).message.slice(0, 200), internal: e instanceof BoxInternalFile });
+      const internal = e instanceof BoxInternalFile;
+      const message = checkOnly && verifiedLink && internal
+        ? "Boxの原本は取得制限があります。ファイル情報は取得できました。「原本リンクで登録」を利用してください。保存はしていません。"
+        : (e as Error).message.slice(0, 200);
+      results.push({ fileId: fid, ok: false, message, internal });
       if (e instanceof MfNotConnected || e instanceof BoxScopeMissing) break;
     }
   }
