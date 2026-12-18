@@ -1,5 +1,6 @@
 "use client";
 import { Fragment, useEffect, useState } from "react";
+import ReviewPostings from "./ReviewPostings";
 import type { Ctx } from "./ctx";
 import { sb } from "@/lib/supabase";
 import { ledger, ledgerGroups, type LedgerRow } from "@/lib/posting";
@@ -10,6 +11,7 @@ import { sum, yen } from "@/lib/format";
 export default function InvoiceLedger({ctx,budgetId,months,lines}:{
   ctx:Ctx;budgetId?:string;months:string[];lines:BudgetLine[];
 }) {
+  const [review,setReview]=useState(false);
   const [pl,setPl]=useState<PlBudgetLine[]|null>(null);
   const [error,setError]=useState(false);
   const [cash,setCash]=useState(false);
@@ -25,6 +27,7 @@ export default function InvoiceLedger({ctx,budgetId,months,lines}:{
   },[budgetId]);
   const period=m ? [m] : months;
   const entries=ledger(ctx.docs,ctx.payments);
+  const unclassified=entries.filter(r=>!r.pl && period.includes((cash?r.cashDate:r.date).slice(0,7)+"-01"));
   const groups=ledgerGroups(entries,period,cash);
   const budget=new Map<string,number>();
   for (const l of cash ? lines : pl ?? []) if (period.includes(l.month)) {
@@ -47,6 +50,8 @@ export default function InvoiceLedger({ctx,budgetId,months,lines}:{
       {cash?"支払月ごとに受取請求書を集計します。":"受取・発行請求書を計上月で集計します。発行日が不明な売上には入金予定日を使用します。"}
       登録した請求額（税込）のみを表示し、MFの実績や毎月固定の見込は加算しません。科目を開くと原本を確認できます。
     </span>
+    {ctx.canWrite && !!unclassified.length && (review ? <ReviewPostings key={m+cash} ctx={ctx} items={unclassified} close={()=>setReview(false)}/> :
+      <button className="btn" style={{alignSelf:"flex-start"}} onClick={()=>setReview(true)}>未分類を再照合（{unclassified.length}件）</button>)}
     {!cash && error && <span role="alert">損益予算を取得できませんでした</span>}
     {budgetId && !cash && !pl && !error ? <span>読込中…</span> : <div className="scroll-x">
       <table className="tbl"><thead><tr><th>予算区分 ／ 勘定科目</th><th className="r">件数</th><th className="r">請求書計上額</th><th className="r">予算</th><th className="r">計上額 − 予算</th></tr></thead>
