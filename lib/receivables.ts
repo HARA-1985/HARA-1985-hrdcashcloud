@@ -1,4 +1,5 @@
 import { datedTransfer, nonBill, normalizeCompany } from "./billing-document";
+import { cashEntry, ready } from "./cash-entry";
 import type { Doc } from "./types";
 import { parseDate, toISO } from "./format";
 
@@ -80,12 +81,15 @@ export function cleanIncome(raw: unknown, own:string, today:string): Income | nu
   return {customer:v.customer.trim(),amount:v.amount,due:v.due,issue:v.issue,number:v.number.trim(),account:v.account.trim(),received:v.received};
 }
 export function receivable(doc?:Doc): Receivable | null {
+  const v=cashEntry(doc);
+  if (v && v.side==="in" && !doc?.payments?.length && ready(v)) return {customer:v.party,amount:v.amount,due:v.date||v.settled,received:v.settled,
+    number:v.number,account:v.account,issue:v.issue,revision:v.version,cancelled:v.bin};
   const r = (doc?.ocr as {receivable?:Receivable} | null)?.receivable;
   return doc?.doc_type === "other" && !!doc.mf_box_file_id && !doc.payments?.length && r && typeof r.revision === "string" &&
     typeof r.cancelled === "boolean" && cleanIncome(r,"","2199-12-31") ? r : null;
 }
 export function incoming(docs:Doc[]) {
-  return docs.flatMap(doc => { const r = receivable(doc); return r && !r.cancelled ? [{...r,docId:doc.id}] : []; });
+  return docs.flatMap(doc => { const r = receivable(doc); return r && !r.cancelled ? [{...r,docId:doc.id,origin:cashEntry(doc)?.origin??"invoice"}] : []; });
 }
 // 前月末に未回収だった請求は売掛金の内訳。期間外に回収する分も月末一括入金から外す。
 export function incomePlan(docs:Doc[], start:string, end:string, ar:number) {
@@ -94,7 +98,7 @@ export function incomePlan(docs:Doc[], start:string, end:string, ar:number) {
   for (const r of incoming(docs)) {
     const d = r.received || r.due;
     if (r.received && r.received < start) continue;
-    if (!r.issue || r.issue < start) residual = Math.max(0,residual-r.amount);
+    if ((r.origin==="invoice" || r.origin==="bank" && /売掛/.test(r.account)) && (!r.issue || r.issue < start)) residual = Math.max(0,residual-r.amount);
     if (d >= start && d <= end) events.push({...r,date:d});
   }
   return {residual,events};

@@ -1,3 +1,4 @@
+import { cashEntry } from "./cash-entry";
 import type { Doc, Payment } from "./types";
 import { PL_ITEMS } from "./pl";
 import { CF_ITEMS, cfItemOf, payeeCfMap } from "./view";
@@ -55,6 +56,8 @@ export function cleanPosting(v:Posting) {
     && (plOptions.some(([k])=>k===v.pl) || v.pl==="off") && validDate(v.date);
 }
 export function posting(doc?:Doc):Posting | null {
+  const r=cashEntry(doc);
+  if (r && r.side==="out" && r.account) return {account:r.account,pl:r.pl || categories(r.account).pl,cf:r.cf,date:r.issue||r.date||r.settled};
   const p = (doc?.ocr as {posting?:Posting} | null)?.posting;
   return p && cleanPosting(p) ? p : null;
 }
@@ -139,11 +142,12 @@ export type LedgerRow = {docId:string; party:string; date:string; amount:number;
 export function ledger(docs:Doc[], payments:Payment[]):LedgerRow[] {
   const byId = new Map(docs.map(d=>[d.id,d]));
   const byPayee=payeeCfMap(payments);
-  const rows:LedgerRow[] = incoming(docs).map(r=>({docId:r.docId,party:r.customer,date:r.issue||r.due,amount:r.amount,account:r.account,pl:"sales",cf:"",cashDate:r.received||r.due}));
+  const rows:LedgerRow[] = incoming(docs).filter(r=>r.origin==="invoice").map(r=>({docId:r.docId,party:r.customer,date:r.issue||r.due,amount:r.amount,account:r.account,pl:"sales",cf:"",cashDate:r.received||r.due}));
   for (const p of payments) {
     if (p.status==="cancelled" || !p.document_id) continue;
     const d=byId.get(p.document_id);
-    if (!d || d.doc_type!=="invoice") continue;
+    const draft=cashEntry(d);
+    if (!d || d.doc_type!=="invoice" && (!draft || draft.origin!=="invoice" || draft.bin)) continue;
     const a=posting(d);
     rows.push({docId:d.id,party:p.payee_name,date:a?.date || p.due_date,amount:p.amount,account:a?.account || unassigned,pl:a?.pl || "",cf:cfItemOf(p,byPayee),cashDate:p.due_date});
   }

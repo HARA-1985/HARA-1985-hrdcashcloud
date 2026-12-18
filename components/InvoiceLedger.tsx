@@ -27,7 +27,7 @@ export default function InvoiceLedger({ctx,budgetId,months,lines}:{
   },[budgetId]);
   const period=m ? [m] : months;
   const entries=ledger(ctx.docs,ctx.payments);
-  const unclassified=entries.filter(r=>!r.pl && period.includes((cash?r.cashDate:r.date).slice(0,7)+"-01"));
+  const unclassified=entries.filter(r=>ctx.docs.some(d=>d.id===r.docId && d.doc_type==="invoice") && !r.pl && period.includes((cash?r.cashDate:r.date).slice(0,7)+"-01"));
   const groups=ledgerGroups(entries,period,cash);
   const budget=new Map<string,number>();
   for (const l of cash ? lines : pl ?? []) if (period.includes(l.month)) {

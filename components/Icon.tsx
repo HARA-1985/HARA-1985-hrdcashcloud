@@ -1,6 +1,8 @@
 const PATHS: Record<string, string> = {
   dashboard: "M4 13h6V4H4zM14 20h6v-9h-6zM14 4v4h6V4zM4 20h6v-3H4z",
   monthly: "M5 20V11M12 20V5M19 20v-7M3 20h18",
+  operations: "M4 6h14l-3-3m3 3-3 3M20 17H6l3-3m-3 3 3 3",
+  legacy: "M4 5h16v14H4zM8 9h8M8 13h6",
   receivables: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   schedule: "M4 6h16v14H4zM4 10h16M9 3v4M15 3v4",
   invoice: "M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6",

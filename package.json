@@ -8,7 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "db:migrate": "node scripts/migrate.mjs",
-    "test": "node --conditions=react-server --import tsx --test tests/import.test.ts tests/auth.test.ts tests/receivables.test.ts"
+    "test": "node --conditions=react-server --import tsx --test tests/import.test.ts tests/auth.test.ts tests/receivables.test.ts tests/cash.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.0",

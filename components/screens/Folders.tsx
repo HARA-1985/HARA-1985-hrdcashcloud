@@ -1,4 +1,5 @@
 "use client";
+import { cashEntry, isHidden, label as cashLabel } from "@/lib/cash-entry";
 import { receivable } from "@/lib/receivables";
 import { posting } from "@/lib/posting";
 import { awaitingPayment, docScreening, unlinkedInvoice } from "@/lib/pending";
@@ -10,10 +11,14 @@ import Icon from "../Icon";
 const UNSORTED = "未仕分け";
 
 export default function Folders({ ctx }: { ctx: Ctx }) {
+  const visibleDocs=useMemo(()=>{
+    const removed=new Set(ctx.cancelled.map(p=>p.id));
+    return ctx.docs.filter(d=>!isHidden(d) && !(d.payments?.length && d.payments.every(p=>removed.has(p.id))));
+  },[ctx.docs,ctx.cancelled]);
   const months = useMemo(() => {
-    const s = new Set(ctx.docs.map((d) => d.folder_month ?? UNSORTED));
+    const s = new Set(visibleDocs.map((d) => d.folder_month ?? UNSORTED));
     return [...s].sort((a, b) => (a === UNSORTED ? 1 : b === UNSORTED ? -1 : b.localeCompare(a)));
-  }, [ctx.docs]);
+  }, [visibleDocs]);
   const [month, setMonth] = useState<string | null>(null);
   const [acc, setAcc] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -25,8 +30,10 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
       <button type="button" className="btn btn-sm" disabled={busy} onClick={refresh}><Icon name="sync" size={14} />{busy ? "更新中…" : "更新"}</button>
     </div>
   );
-  const waiting = ctx.docs.filter(d => awaitingPayment(d, ctx.company.name));
+  const waiting = visibleDocs.filter(d => awaitingPayment(d, ctx.company.name));
   function label(d: Ctx["docs"][number]) {
+    const draft=cashEntry(d);
+    if (draft) return cashLabel(draft);
     const r=receivable(d);
     if (r) return r.cancelled ? "発行取消" : r.received ? "発行・入金済" : "発行・入金予定";
     if (unlinkedInvoice(d)) return {invoice:"請求書", payment:"支払データ", review:"要確認", exclude:"対象外"}[docScreening(d, ctx.company.name).kind];
@@ -34,16 +41,17 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
   }
   const m = month === "登録待ち" && waiting.length ? month : month && months.includes(month) ? month : months[0] ?? null;
 
-  const inMonth = m === "登録待ち" ? waiting : ctx.docs.filter((d) => (d.folder_month ?? UNSORTED) === m);
+  const inMonth = m === "登録待ち" ? waiting : visibleDocs.filter((d) => (d.folder_month ?? UNSORTED) === m);
   const accs = [...new Set(inMonth.map((d) => posting(d)?.account ?? d.account_title ?? "未設定"))];
   const a = acc && accs.includes(acc) ? acc : accs[0] ?? null;
   const files = inMonth.filter((d) => (posting(d)?.account ?? d.account_title ?? "未設定") === a);
   const amountOf = (d:Ctx["docs"][number]) => {
     const r=receivable(d);
+    if (cashEntry(d)) return cashEntry(d)!.amount;
     return r ? (r.cancelled ? 0 : r.amount) : sum(ctx.payments.filter(p=>p.document_id===d.id),p=>p.amount);
   };
 
-  if (ctx.docs.length === 0) return <div className="stack" style={{ gap: 16 }}>{bar}<div className="card empty">書類がありません</div></div>;
+  if (visibleDocs.length === 0) return <div className="stack" style={{ gap: 16 }}>{bar}<div className="card empty">書類がありません</div></div>;
 
   return (
     <div className="stack" style={{ gap: 16 }}>
@@ -80,7 +88,7 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
                 <td><span className={"chip " + (d.mf_box_status === "stored" ? "st-ok" : d.mf_box_status === "failed" ? "st-err" : "st-wait")}>{d.mf_box_status === "stored" ? "保存済" : d.mf_box_status === "failed" ? "失敗" : "保存待ち"}</span></td>
                 <td className="num muted">{new Date(d.created_at).toLocaleDateString("ja-JP")}</td>
                 <td><button type="button" className="btn btn-sm" onClick={() => ctx.openDoc(d.id)}>開く</button>
-                {ctx.canWrite && awaitingPayment(d, ctx.company.name) && <button className="btn btn-sm" onClick={() => ctx.go(d.doc_type === "receipt" ? "expense" : "invoice")}>登録待ちを確認</button>}</td>
+                {ctx.canWrite && awaitingPayment(d, ctx.company.name) && <button className="btn btn-sm" onClick={() => ctx.go(d.doc_type === "receipt" ? "expense" : "schedule")}>登録待ちを確認</button>}</td>
               </tr>
             ))}
           </tbody>
