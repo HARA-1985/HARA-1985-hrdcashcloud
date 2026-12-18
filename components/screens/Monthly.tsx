@@ -1,7 +1,8 @@
 "use client";
 import { useMemo, useState } from "react";
 import type { Ctx } from "../ctx";
-import { pct, sameMonth, sum, yen, ymLabel } from "@/lib/format";
+import { incoming } from "@/lib/receivables";
+import { parseDate, pct, sameMonth, sum, yen, ymLabel } from "@/lib/format";
 import { CATS, CF_SECTIONS, catOf, cfItemOf, cfSectionOf, payeeCfMap, projectFixed, viewPayments, type PayView } from "@/lib/view";
 import { STATUS_CLS, STATUS_LABEL } from "@/lib/types";
 
@@ -37,16 +38,19 @@ export default function Monthly({ ctx }: { ctx: Ctx }) {
       return { g, label, color, vals, total: vals.reduce((a, b) => a + b, 0) };
     }).filter((r) => r.total > 0 || !r.color);
     const totalRow = { g: "", label: "支払総額", vals: totals, total: totals.reduce((a, b) => a + b, 0) };
+    const receipts=incoming(ctx.docs);
+    const vals=months.map(m=>sum(receipts.filter(r=>sameMonth(parseDate(r.received||r.due),m)),r=>r.amount));
+    if (receipts.length) rows.unshift({g:"入金",label:"発行請求書（入金済含む）",vals,total:vals.reduce((a,b)=>a+b,0),color:"#1C6A3E"});
     const items = proj.filter(inM(months[sel]));
     return { cards, mMax, rows, totalRow, items };
-  }, [ctx.payments, ctx.banks, months, sel]);
+  }, [ctx.payments, ctx.docs, ctx.banks, months, sel]);
 
   function exportCsv() {
     const head = ["集計軸", "項目", ...months.map((m) => ymLabel(m)), "合計"];
     const body = [...v.rows, v.totalRow].map((r) => [r.g, r.label, ...r.vals.map(String), String(r.total)]);
     const csv = "﻿" + [head, ...body].map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(",")).join("\r\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    const a = document.createElement("a"); a.href = url; a.download = `月別支払推移_${ctx.company.name}.csv`; a.click();
+    const a = document.createElement("a"); a.href = url; a.download = `月別入出金推移_${ctx.company.name}.csv`; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
@@ -79,7 +83,7 @@ export default function Monthly({ ctx }: { ctx: Ctx }) {
 
       <section className="card scroll-x">
         <div className="row wrap" style={{ padding: "18px 22px 8px", justifyContent: "space-between", gap: 12 }}>
-          <h2 className="h2">月別 支払推移表</h2>
+          <h2 className="h2">月別 入出金推移表</h2>
           <button type="button" className="btn btn-sm" onClick={exportCsv}>CSV</button>
         </div>
         <table className="tbl">

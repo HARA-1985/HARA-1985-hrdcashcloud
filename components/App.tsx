@@ -13,6 +13,7 @@ import type { Ctx, Screen } from "./ctx";
 import Dashboard from "./screens/Dashboard";
 import Cash from "./screens/Cash";
 import Monthly from "./screens/Monthly";
+import Receivables from "./screens/Receivables";
 import Schedule from "./screens/Schedule";
 import Upload from "./screens/Upload";
 import Cards from "./screens/Cards";
@@ -30,15 +31,15 @@ type Mode = "budget" | "cash";
 /** 予算と資金繰りで切り替えるメニュー */
 const NAV_MODE: Record<Mode, [Screen, string][]> = {
   budget: [["dashboard", "ダッシュボード"], ["budget", "予算"]],
-  cash: [["cash", "ダッシュボード"], ["schedule", "支払予定"], ["monthly", "月別推移"], ["invoice", "書類の登録"], ["fb", "FBデータ"]],
+  cash: [["cash", "ダッシュボード"], ["receivables", "入金予定"], ["schedule", "支払予定"], ["monthly", "月別推移"], ["invoice", "書類の登録"], ["fb", "FBデータ"]],
 };
-const REGISTER: Screen[] = ["invoice", "expense", "card"];
+const REGISTER: Screen[] = ["invoice", "issued", "expense", "card"];
 const modeOf = (s: Screen): Mode | null => (NAV_MODE.budget.some(([k]) => k === s) ? "budget" : NAV_MODE.cash.some(([k]) => k === s) || REGISTER.includes(s) ? "cash" : null);
 /** 期限切れでも開ける画面 */
 const ALWAYS_OPEN: Screen[] = ["billing", "clients", "admin"];
 const ROLE_ORDER: Role[] = ["owner", "approver", "member", "viewer"];
 const TITLES: Record<Screen, string> = {
-  dashboard: "ダッシュボード", cash: "ダッシュボード", monthly: "月別推移", schedule: "支払予定", invoice: "書類の登録", expense: "書類の登録",
+  dashboard: "ダッシュボード", cash: "ダッシュボード", monthly: "月別推移", receivables: "入金予定", issued: "書類の登録", schedule: "支払予定", invoice: "書類の登録", expense: "書類の登録",
   card: "書類の登録", fb: "FBデータ作成", folders: "書類フォルダ", settings: "設定",
   clients: "顧問先", billing: "プラン", admin: "管理",
   budget: "予算", accounts: "アカウント",
@@ -314,7 +315,7 @@ function Workspace({ session }: { session: Session }) {
           <div style={{ position: "relative", flex: "0 1 320px", minWidth: 200 }}>
             <span style={{ position: "absolute", left: 13, top: 13 }}><Icon name="search" color="#5B5F68" /></span>
             <label htmlFor="q" className="sr">相手先・内容で検索</label>
-            <input id="q" className="inp srch" type="search" placeholder="相手先・内容で検索" value={q} onChange={(e) => { setQ(e.target.value); if (e.target.value && screen !== "schedule") setScreen("schedule"); }} />
+            <input id="q" className="inp srch" type="search" placeholder="相手先・内容で検索" value={q} onChange={(e) => { setQ(e.target.value); if (e.target.value && screen !== "schedule" && screen !== "receivables" && screen !== "issued") setScreen("schedule"); }} />
           </div>
           {ctx?.canWrite && !expired && (
             <button type="button" className="btn btn-primary" onClick={() => setScreen("invoice")}><Icon name="plus" size={16} width={2.2} />書類を登録</button>
@@ -334,13 +335,14 @@ function Workspace({ session }: { session: Session }) {
         {ctx && view === "dashboard" && <Dashboard ctx={ctx} />}
         {ctx && view === "cash" && <Cash ctx={ctx} />}
         {ctx && REGISTER.includes(view) && (
-          <div className="seg" role="tablist" aria-label="書類の種類" style={{ alignSelf: "flex-start" }}>
-            {([["invoice", "請求書"], ["expense", "立替経費"], ["card", "クレジットカード"]] as [Screen, string][]).map(([k, l]) => (
+          <div className="seg" role="tablist" aria-label="書類の種類" style={{ alignSelf: "flex-start", flexWrap:"wrap", height:"auto" }}>
+            {([["invoice", "受取請求書（支払）"], ["issued","発行請求書（入金）"], ["expense", "立替経費"], ["card", "クレジットカード"]] as [Screen, string][]).map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setScreen(k)}>{l}</button>
             ))}
           </div>
         )}
         {ctx && view === "monthly" && <Monthly ctx={ctx} />}
+        {ctx && (view === "receivables" || view === "issued") && <Receivables key={ctx.company.id+view} ctx={ctx} register={view==="issued"} />}
         {ctx && view === "schedule" && <Schedule ctx={ctx} />}
         {ctx && (view === "invoice" || view === "expense") && <Upload key={ctx.company.id + view} ctx={ctx} mode={view} />}
         {ctx && view === "card" && <Cards ctx={ctx} />}

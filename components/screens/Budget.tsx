@@ -1,5 +1,6 @@
 "use client";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import InvoiceLedger from "../InvoiceLedger";
 import BudgetImport, { ImportedFlow } from "../BudgetImport";
 import { allRows } from "@/lib/pages";
 import type { Ctx } from "../ctx";
@@ -11,7 +12,7 @@ import {
   isLargeVariance, mkey, mlabel, sumBy, toCsv, ymlabel, type ActualLine, type Budget as BudgetRow, type BudgetLine,
 } from "@/lib/budget";
 
-type Tab = "compare" | "input" | "proposal" | "import";
+type Tab = "ledger" | "compare" | "input" | "proposal" | "import";
 
 const readLines = (id: string) => allRows<BudgetLine>((lo,hi) => sb().from("budget_lines")
   .select("cf_item,payee_name,month,amount", { count: "exact" }).eq("budget_id", id).order("id").range(lo,hi));
@@ -80,12 +81,14 @@ export default function Budget({ ctx }: { ctx: Ctx }) {
         {sel && ctx.canApprove && <button type="button" className="btn btn-sm" onClick={() => approve(sel.status !== "approved")}>{sel.status === "approved" ? "承認を取消" : "承認"}</button>}
         <span className="grow" />
         <div className="seg" role="tablist" aria-label="表示">
-          {([["compare", "比較"], ["input", "入力"], ["proposal", "次年度案"], ...(ctx.canWrite ? [["import", "資料取込"]] : [])] as [Tab, string][]).map(([k, l]) => (
+          {([["compare", "比較"], ["ledger","科目別集計"], ["input", "入力"], ["proposal", "次年度案"], ...(ctx.canWrite ? [["import", "資料取込"]] : [])] as [Tab, string][]).map(([k, l]) => (
             <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)}>{l}</button>
           ))}
         </div>
       </section>
 
+      {tab === "ledger" && (sel && loadedId !== sel.id ? <button className="btn" onClick={()=>loadLines()}>明細を再読込</button> :
+        <InvoiceLedger key={sel?.id ?? ctx.company.id} ctx={ctx} budgetId={sel?.id} months={months} lines={lines}/>)}
       {tab === "import" && ctx.canWrite && <BudgetImport ctx={ctx} start={start} curFy={curFy}
         onCreated={(id) => { loadBudgets(id); setTab("input"); }} />}
       {(tab === "input" || tab === "compare") && sel && <ImportedFlow budget={sel} months={months} />}

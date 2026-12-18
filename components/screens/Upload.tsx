@@ -1,4 +1,7 @@
 "use client";
+import { AccountOptions, PostingFields, usePostings } from "../PostingFields";
+import { cleanPosting, clues, posting, suggest, type Posting } from "@/lib/posting";
+import { validDate } from "@/lib/receivables";
 import { awaitingPayment, docScreening, unlinkedInvoice } from "@/lib/pending";
 import { confirmedInvoice, eligible, needsOriginal, screenName, type Screening } from "@/lib/billing-document";
 import { useMemo, useRef, useState } from "react";
@@ -11,11 +14,12 @@ import { parseBoxName, parseRows } from "@/lib/boxname";
 import { CF_SECTIONS, cfItemOf, cfSectionOf, payeeCfMap } from "@/lib/view";
 
 interface Draft {
+  entry?:Posting; ex?:Ex;
   key: string; docId: string; file: string;
   payee: string; item: string; amount: string; due: string; kind: Kind; account: string; bank: string;
   saving?: boolean; saved?: boolean; method?: Ex["method"]; note?: string; paymentData?: boolean;
 }
-interface Ex { screening?: Screening; payee?: string; amount?: number; due?: string; issue?: string; regNo?: string; invoiceNo?: string; method: "filename" | "box" | "text" | "ai" | "none"; note?: string }
+interface Ex { clues?:string[]; screening?: Screening; payee?: string; amount?: number; due?: string; issue?: string; regNo?: string; invoiceNo?: string; method: "filename" | "box" | "text" | "ai" | "none"; note?: string }
 const METHOD_LABEL: Record<Ex["method"], string> = { filename: "ファイル名から推定", box: "Boxの取引情報", text: "PDFから読み取り", ai: "AIで読み取り", none: "読み取りできず" };
 
 async function authedPost(path: string, payload: unknown) {
@@ -60,7 +64,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
     };
   };
   const newDraft = (docId: string, file: string, ex?: Ex): Draft => applyEx({
-    key: docId, docId, file, paymentData: !isExp && (ex?.screening ?? screenName(file, [ctx.company.name])).kind === "payment",
+    key: docId, docId, file, ex, paymentData: !isExp && (ex?.screening ?? screenName(file, [ctx.company.name])).kind === "payment",
     payee: isExp ? (ctx.me?.display_name ?? "") : guessPayee(file), item: isExp ? "立替経費精算" : "",
     amount: "", due: endOfMonth(), kind: "spot", account: isExp ? "未払金" : "買掛金", bank: ctx.banks[0]?.id ?? "",
   }, ex);
@@ -69,6 +73,17 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
   const current = new Set(edited.map((d) => d.docId));
   const allDrafts = [...edited, ...pendingDocs.filter((d) => !current.has(d.id)).map((d) =>
     newDraft(d.id, d.file_name, (d.ocr as Ex | null) ?? undefined))];
+  const refs=usePostings(ctx.company.id,ctx.canWrite && !isExp ? allDrafts.filter(d=>!d.saved).map(d=>d.docId) : []);
+  const byId=new Map(ctx.docs.map(d=>[d.id,d]));
+  function suggestion(d:Draft) {
+    const remote=refs.suggestions[d.docId];
+    if (remote && remote.reason!=="要確認") return remote;
+    return suggest({accounts:refs.accounts,history:[]},d.payee,null,d.ex?.clues?.length ? d.ex.clues : clues(d.file));
+  }
+  function entryFor(d:Draft):Posting {
+    const a=suggestion(d);
+    return d.entry ?? posting(byId.get(d.docId)) ?? {account:a.account,cf:a.cf,pl:a.pl,date:validDate(d.ex?.issue) ? d.ex.issue : d.due};
+  }
   const paymentCount = allDrafts.filter(d => d.paymentData && !d.saved).length;
   const invoiceCount = allDrafts.filter(d => !d.paymentData && !d.saved).length;
   const showPayments = !isExp && paymentCount > 0 && (paymentsOnly || !invoiceCount);
@@ -91,7 +106,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
     setChanging(true);
     try {
       const { error, data } = await sb().from("documents").update({ ocr: { ...ocr, screening } })
-        .eq("company_id", ctx.company.id).eq("id", doc.id).select("id").single();
+        .eq("company_id", ctx.company.id).eq("id", doc.id).eq("doc_type","invoice").is("account_title",null).select("id").single();
       if (error || !data) { ctx.toast("分類を変更できませんでした", true); return; }
       await ctx.reload();
       setEdited(ds => ds.filter(d => d.docId !== doc.id));
@@ -167,18 +182,41 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
     const amount = Number(d.amount.replace(/[^\d]/g, ""));
     if (!d.payee.trim() || !amount || !d.due) { ctx.toast("支払先・金額・支払日を入力してください", true); return; }
     if (saving.current.has(d.docId) || d.saved || !ctx.canWrite) return;
+    const entry=entryFor(d);
+    if (!isExp && !cleanPosting(entry)) { ctx.toast("計上日・勘定科目・予算区分を確認してください",true); return; }
     saving.current.add(d.docId);
     setDrafts((ds) => ds.map((x) => (x.key === d.key ? { ...x, saving: true } : x)));
     const payee = ctx.payees.find((p) => p.name === d.payee.trim());
+    const fail=(message:string)=>{
+      saving.current.delete(d.docId);
+      setDrafts(ds=>ds.map(x=>x.key===d.key?{...x,saving:false}:x));
+      ctx.toast(message,true);
+    };
+    const doc=byId.get(d.docId);
+    const original=doc?.ocr ?? d.ex ?? {};
+    const due=parseDate(d.due);
+    const folder_month=toISO(new Date(due.getFullYear(),due.getMonth(),1));
+    const claim=crypto.randomUUID();
+    if (!isExp) {
+      // 入金への切替と同じ書類を同時に確定しない。債務科目と費用科目は別々に保持する。
+      const {data,error}=await sb().from("documents").update({folder_month,account_title:d.account,
+        ocr:{...(typeof original==="object"?original:{}),posting:{account:entry.account.trim(),date:entry.date,pl:entry.pl,cf:entry.cf},claim}})
+        .eq("id",d.docId).eq("company_id",ctx.company.id).eq("doc_type","invoice").is("account_title",null).select("id").maybeSingle();
+      if (error || !data) {fail("書類を確定できません。別画面での登録や入金予定を確認してください");await ctx.reload();return;}
+    }
     const { error } = await sb().from("payments").insert({
       // 同一書類を別タブや通信再試行から登録しても、同じ主キーになる。
       id: d.docId, company_id: ctx.company.id, due_date: d.due, payee_id: payee?.id ?? null, payee_name: d.payee.trim(), item: d.item.trim() || null,
-      amount, kind: d.kind, source: isExp ? "expense" : "invoice", bank_account_id: d.bank || null, account_title: d.account, document_id: d.docId,
+      amount, kind: d.kind, source: isExp ? "expense" : "invoice", bank_account_id: d.bank || null, account_title: d.account, document_id: d.docId, ...(!isExp ? {cf_item:entry.cf} : {}),
     });
     if (!error) {
-      const due = parseDate(d.due);
-      const { error: folderError } = await sb().from("documents").update({ folder_month: toISO(new Date(due.getFullYear(), due.getMonth(), 1)), account_title: d.account }).eq("id", d.docId).eq("company_id", ctx.company.id);
-      ctx.toast(folderError ? "登録済みです。書類は未仕分けにあります" : "支払予定に登録しました", !!folderError);
+      const folderError=isExp && (await sb().from("documents").update({folder_month,account_title:d.account}).eq("id",d.docId).eq("company_id",ctx.company.id)).error;
+      ctx.toast(folderError ? "登録済みです。書類は未仕分けにあります" : "支払予定に登録しました",!!folderError);
+    } else if (!isExp && error.code!=="23505") {
+      // 応答不明の場合は支払の有無を確認してから予約を解除する。
+      const check=await sb().from("payments").select("id").eq("company_id",ctx.company.id).eq("document_id",d.docId).limit(1);
+      if (!check.error && !check.data.length) await sb().from("documents").update({folder_month:null,account_title:null,ocr:original})
+        .eq("company_id",ctx.company.id).eq("id",d.docId).eq("doc_type","invoice").eq("ocr->>claim",claim);
     }
     saving.current.delete(d.docId);
     setDrafts((ds) => ds.map((x) => (x.key === d.key ? { ...x, saving: false, saved: !error } : x)));
@@ -191,6 +229,10 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
 
   return (
     <div className="stack" style={{ gap: 16 }}>
+    {!isExp && ctx.canWrite && <div className="row wrap" style={{gap:10}}>
+      <span className="grow muted" style={{fontSize:13}}>受取請求書を支払予定に登録します。取引先に発行した請求書は入金予定から登録できます。</span>
+      <button className="btn btn-sm" onClick={()=>ctx.go("issued")}>Boxの発行請求書から入金予定を作成</button>
+    </div>}
     {ctx.canWrite && allDrafts.length > 0 && (
       <section className="card pad row wrap" style={{ gap: 12 }} aria-live="polite">
         <strong>支払予定の登録待ち</strong>
@@ -253,12 +295,16 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
         <div className="row" style={{ justifyContent: "space-between" }}>
           <h2 className="h2">{isExp ? "立替経費" : showPayments ? "支払データ" : "請求書"}の確認・支払予定への登録</h2>
         </div>
+        {!isExp && ctx.canWrite && drafts.length>0 && <>
+          <AccountOptions accounts={refs.accounts}/>
+          <span className="muted" style={{fontSize:13}}>{refs.syncing?"MF会計を参照中…":refs.status}　計上日は請求日を使い、不明な場合は支払日を仮入力します。確認後に科目別・予算別に集計します。</span>
+        </>}
         {drafts.length === 0 && <div className="empty">ファイルを置くと、ここに表示されます</div>}
         {(() => {
-          const ready = drafts.filter((d) => !d.saved && !d.saving && d.payee.trim() && Number(d.amount.replace(/[^\d]/g, "")) > 0 && d.due);
+          const ready = drafts.filter((d) => !d.saved && !d.saving && (isExp || (!!refs.suggestions[d.docId] && cleanPosting(entryFor(d)))) && d.payee.trim() && Number(d.amount.replace(/[^\d]/g, "")) > 0 && d.due);
           return ready.length > 1 ? (
             <div className="row wrap" style={{ gap: 10, padding: "10px 12px", borderRadius: 10, background: "#F2F4FE" }}>
-              <span style={{ fontSize: 13 }}>支払先・金額・支払日がそろっている <strong className="num">{ready.length}件</strong></span>
+              <span style={{ fontSize: 13 }}>登録に必要な項目がそろっている <strong className="num">{ready.length}件</strong></span>
               <button type="button" className="btn btn-sm btn-primary" onClick={async () => { for (const d of ready) await save(d); }}>内容を確認したのでまとめて登録</button>
             </div>
           ) : null;
@@ -276,6 +322,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
             </div>
             {!d.saved && (
               <>
+                {!isExp && <span className="muted" style={{fontSize:12}}>勘定科目　{d.entry ? "手動で設定" : !refs.suggestions[d.docId] ? "照合中…" : suggestion(d).reason}</span>}
                 {d.note && <span className="muted" style={{ fontSize: 12 }}>{d.note}</span>}
                 <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
                   <label className="field" style={{ gridColumn: "span 2" }}><span>{isExp ? "立替した人" : "支払先"}</span><input className="inp" list="payees" value={d.payee} onChange={(e) => upd(d.key, { payee: e.target.value })} /></label>
@@ -285,7 +332,8 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
                   <label className="field"><span>区分</span>
                     <select className="inp" value={d.kind} onChange={(e) => upd(d.key, { kind: e.target.value as Kind })}><option value="spot">臨時</option><option value="fixed">毎月固定</option></select>
                   </label>
-                  <label className="field"><span>勘定科目</span>
+                  {!isExp && <PostingFields entry={entryFor(d)} change={entry=>upd(d.key,{entry})}/>}
+                  <label className="field"><span>決済用の債務科目</span>
                     <select className="inp" value={d.account} onChange={(e) => upd(d.key, { account: e.target.value })}>{ACCOUNT_TITLES.map((a) => <option key={a}>{a}</option>)}</select>
                   </label>
                   <label className="field" style={{ gridColumn: "span 2" }}><span>振込元口座</span>
@@ -294,7 +342,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
                     </select>
                   </label>
                 </div>
-                <button type="button" className="btn btn-primary" disabled={d.saving} onClick={() => save(d)}>{d.saving ? "登録中…" : "支払予定に登録"}</button>
+                <button type="button" className="btn btn-primary" disabled={d.saving || (!isExp && !refs.suggestions[d.docId])} onClick={() => save(d)}>{d.saving ? "登録中…" : "支払予定に登録"}</button>
               </>
             )}
           </div>
@@ -776,7 +824,7 @@ function AccountTitleEditor({ ctx }: { ctx: Ctx }) {
     <section className="card pad stack" style={{ gap: 12 }}>
       <div className="row wrap" style={{ justifyContent: "space-between", gap: 8 }}>
         <div className="stack" style={{ gap: 2 }}>
-          <h2 className="h2">勘定科目・支出項目</h2>
+          <h2 className="h2">決済用の債務科目・支出項目</h2>
         </div>
         <button type="button" className="btn btn-sm" onClick={() => setOpen((o) => !o)} aria-expanded={open}>{open ? "閉じる" : "開く"}</button>
       </div>

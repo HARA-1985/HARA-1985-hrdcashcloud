@@ -32,7 +32,7 @@ export async function POST(req: Request) {
   const bytes = new Uint8Array(await dl.data.arrayBuffer());
   const { data: co } = await a.admin.from("companies").select("name").eq("id", body.companyId).single();
   const extracted = await extractInvoice(bytes, doc.mime_type ?? "application/pdf", null, [co?.name ?? ""].filter(Boolean), doc.file_name);
-  await a.admin.from("documents").update({ ocr: extracted }).eq("id", doc.id).eq("company_id", body.companyId);
+  await a.admin.from("documents").update({ ocr: extracted }).eq("doc_type","invoice").is("account_title",null).eq("id", doc.id).eq("company_id", body.companyId);
   if (!eligible(extracted.screening)) return json({ ok: false, error: extracted.screening.reason, skipped: extracted.screening }, 422);
   return json({ ok: true, extracted });
 }

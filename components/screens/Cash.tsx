@@ -4,7 +4,9 @@ import type { Ctx, Screen } from "../ctx";
 import { md, pct, sameMonth, sum, yen, wd } from "@/lib/format";
 import { CF_SECTIONS, cfItemOf, cfSectionOf, payeeCfMap, projectFixed, viewPayments } from "@/lib/view";
 import { addMonths, type MonthFig } from "@/lib/pl";
-import type { BankAccount, Payment } from "@/lib/types";
+import { incomePlan, incoming } from "@/lib/receivables";
+import { parseDate, toISO } from "@/lib/format";
+import type { BankAccount, Payment, Doc } from "@/lib/types";
 import BudgetPanel from "../BudgetPanel";
 import { ConnectCard } from "../PlPanel";
 import { useMf } from "../useMf";
@@ -20,7 +22,7 @@ type Sec = "op" | "inv" | "fin";
 type Ev = { d: Date; amount: number; kind: "pay" | "loan" | "in"; sec: Sec; label: string; sub: string; fixed?: boolean; docId?: string | null };
 const SECS: [Sec, string][] = [["op", "営業CF"], ["inv", "投資CF"], ["fin", "財務CF"]];
 
-export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], banks: BankAccount[]) {
+export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], banks: BankAccount[], docs:Doc[] = []) {
     const pmk = prevMonthKey();
     const bsMonths = [...figs.values()].filter((f) => f.cash != null && f.month <= pmk).map((f) => f.month).sort();
     const base = bsMonths.pop();
@@ -42,7 +44,9 @@ export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], bank
     const evs: Ev[] = views.filter((p) => p.d >= start && p.d <= until)
       .map((p) => ({ d: p.d, amount: p.amount, kind: "pay" as const, sec: cfSectionOf(cfItemOf(p, byPayee)) as Sec, label: p.payee_name, sub: [p.item, p.bankName].filter(Boolean).join("・"), fixed: p.kind === "fixed", docId: p.document_id }));
     if (repay > 0) for (const m of [m1, m2]) evs.push({ d: endOf(m), amount: repay, kind: "loan", sec: "fin", label: "借入金の返済", sub: "" });
-    if (f.ar && f.ar > 0) evs.push({ d: endOf(m1), amount: f.ar, kind: "in", sec: "op", label: "売掛金の入金", sub: `${Number(base.slice(5, 7))}月末の売掛金` });
+    const {events,residual}=incomePlan(docs,m1,toISO(until),f.ar??0);
+    for (const r of events) evs.push({d:parseDate(r.date),amount:r.amount,kind:"in",sec:"op",label:r.customer,sub:r.received?"入金済":"入金予定",docId:r.docId});
+    if (residual>0) evs.push({d:endOf(m1),amount:residual,kind:"in",sec:"op",label:"売掛金の入金",sub:"前月末の売掛金のうち請求書で日付を特定していない残額"});
     evs.sort((a, c) => a.d.getTime() - c.d.getTime());
 
     const balAt = (d: Date) => evs.filter((e) => e.d <= d).reduce((s, e) => s + (e.kind === "in" ? e.amount : -e.amount), f.cash!);
@@ -63,7 +67,7 @@ export function buildPlan(figs: Map<string, MonthFig>, payments: Payment[], bank
       return SECS.map(([k]) => ({ k, in: sum(xs.filter((e) => e.sec === k && e.kind === "in"), (e) => e.amount), out: sum(xs.filter((e) => e.sec === k && e.kind !== "in"), (e) => e.amount) }));
     });
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    return { cf, base, cash: f.cash!, ar: f.ar ?? 0, repay, safety, m1, m2, end1: balAt(endOf(m1)), end2: balAt(endOf(m2)), out1, in1, weeks, evs,
+    return { cf, base, residual, events, cash: f.cash!, ar: f.ar ?? 0, repay, safety, m1, m2, end1: balAt(endOf(m1)), end2: balAt(endOf(m2)), out1, in1, weeks, evs,
       next: evs.filter((e) => e.kind !== "in" && e.d >= today).slice(0, 6), low: weeks.filter((w) => safety > 0 && w.bal < safety).length };
 }
 export type Plan = NonNullable<ReturnType<typeof buildPlan>>;
@@ -73,7 +77,8 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
   const mf = useMf(ctx);
   const [pm, setPm] = useState(0);
 
-  const plan = useMemo(() => buildPlan(mf.figs, ctx.payments, ctx.banks), [mf.figs, ctx.payments, ctx.banks]);
+  const plan = useMemo(() => buildPlan(mf.figs, ctx.payments, ctx.banks, ctx.docs), [mf.figs, ctx.payments, ctx.banks, ctx.docs]);
+  const pending=incoming(ctx.docs).filter(r=>!r.received).sort((a,b)=>a.due.localeCompare(b.due));
 
   const v = useMemo(() => {
     const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -126,6 +131,15 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
         </>
       )}
 
+      <section className="card pad stack" style={{gap:10}}>
+        <div className="row wrap" style={{gap:10}}><h2 className="h2 grow">入金予定　{pending.length}件</h2>
+          <strong className="num" style={{color:G}}>{yen(sum(pending,r=>r.amount))}</strong>
+          <button className="btn btn-sm" onClick={()=>ctx.go("receivables")}>入金予定を開く</button></div>
+        {pending.slice(0,4).map(r=><div className="row" key={r.docId} style={{gap:12,fontSize:13}}>
+          <span className="num" style={{color:r.due<toISO(v.today)?R:INK}}>{r.due}</span><span className="grow">{r.customer}</span>
+          <strong className="num">{yen(r.amount)}</strong><button className="btn btn-sm" onClick={()=>ctx.openDoc(r.docId)}>原本</button></div>)}
+        {plan && <span className="muted" style={{fontSize:12}}>見込期間の請求書分（入金済を含む）{yen(sum(plan.events,r=>r.amount))}。前月末の売掛金から発行済み・発行日不明の請求額を差し引き、残りの{yen(plan.residual)}を{ml(plan.m1)}末の入金見込としています。</span>}
+      </section>
       {ctx.payments.length > 0 ? (
         <>
           <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 14 }}>
