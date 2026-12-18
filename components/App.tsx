@@ -1,19 +1,17 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { sb, supabaseConfigured } from "@/lib/supabase";
+import { sb } from "@/lib/supabase";
 import { KIND_LABEL, isFirmKind, type AccessStatus, type BankAccount, type CardTx, type Company, type Doc, type FirmClient, type Membership, type MfConnection, type Payee, type Payment, type Profile, type Role } from "@/lib/types";
 import { allRows } from "@/lib/pages";
 import { todayLabel } from "@/lib/format";
 import Icon from "./Icon";
-import Login from "./Login";
+import AuthGate from "./AuthGate";
 import Onboarding from "./Onboarding";
-import type { SignupKind } from "./Login";
-import { MfaChallenge } from "./Mfa";
+import type { SignupKind } from "@/lib/auth";
 import type { Ctx, Screen } from "./ctx";
 import Dashboard from "./screens/Dashboard";
 import Cash from "./screens/Cash";
-import Landing from "./Landing";
 import Monthly from "./screens/Monthly";
 import Schedule from "./screens/Schedule";
 import Upload from "./screens/Upload";
@@ -34,16 +32,8 @@ const NAV_MODE: Record<Mode, [Screen, string][]> = {
   budget: [["dashboard", "ダッシュボード"], ["budget", "予算"]],
   cash: [["cash", "ダッシュボード"], ["schedule", "支払予定"], ["monthly", "月別推移"], ["invoice", "書類の登録"], ["fb", "FBデータ"]],
 };
-/** ログイン画面を出すか（サービスページのボタン、招待リンク、ログインの戻り） */
-const wantsLogin = () => {
-  if (typeof window === "undefined") return false;
-  const q = new URLSearchParams(window.location.search);
-  return ["login", "signup", "token_hash", "code", "error", "mf"].some((k) => q.has(k)) || window.location.hash.includes("access_token");
-};
 const REGISTER: Screen[] = ["invoice", "expense", "card"];
 const modeOf = (s: Screen): Mode | null => (NAV_MODE.budget.some(([k]) => k === s) ? "budget" : NAV_MODE.cash.some(([k]) => k === s) || REGISTER.includes(s) ? "cash" : null);
-/** 操作がないまま一定時間たったら自動でログアウト（共有PC・席を離れたときの対策） */
-const IDLE_LIMIT_MS = 30 * 60 * 1000;
 /** 期限切れでも開ける画面 */
 const ALWAYS_OPEN: Screen[] = ["billing", "clients", "admin"];
 const ROLE_ORDER: Role[] = ["owner", "approver", "member", "viewer"];
@@ -60,7 +50,10 @@ const store = {
 };
 
 export default function App() {
-  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  return <AuthGate>{session => <Workspace session={session} />}</AuthGate>;
+}
+
+function Workspace({ session }: { session: Session }) {
   const [me, setMe] = useState<Profile | null>(null);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [members, setMembers] = useState<Membership[]>([]);
@@ -112,53 +105,8 @@ export default function App() {
     window.history.replaceState(null, "", u.pathname + u.search);
   }, [toast]);
 
-  /* --- auth --- */
-  const [mfaOk, setMfaOk] = useState<boolean | null>(null);
-  useEffect(() => {
-    if (!supabaseConfigured()) { setSession(null); return; }
-    const { data: sub } = sb().auth.onAuthStateChange((_e, s) => setSession(s));
-    // 招待リンク（?token_hash=…&type=invite|magiclink）でのログイン
-    const q = new URLSearchParams(window.location.search);
-    const th = q.get("token_hash"), ty = q.get("type");
-    if (th && (ty === "invite" || ty === "magiclink")) {
-      window.history.replaceState(null, "", window.location.pathname);
-      sb().auth.verifyOtp({ token_hash: th, type: ty }).then(({ data, error }) => {
-        if (error) { toast("リンクの期限が切れています。メールアドレスでログインしてください", true); sb().auth.getSession().then(({ data: d }) => setSession(d.session)); }
-        else setSession(data.session);
-      });
-    } else {
-      sb().auth.getSession().then(({ data }) => setSession(data.session));
-    }
-    return () => sub.subscription.unsubscribe();
-  }, []);
-
-  /* --- 2段階認証：設定済みの人は確認コードを入力するまで先に進めない --- */
-  const checkMfa = useCallback(async () => {
-    if (!session) { setMfaOk(null); return; }
-    const { data } = await sb().auth.mfa.getAuthenticatorAssuranceLevel();
-    setMfaOk(!(data && data.nextLevel === "aal2" && data.currentLevel !== "aal2"));
-  }, [session]);
-  useEffect(() => { checkMfa(); }, [checkMfa]);
-
-  /* --- 一定時間操作がなければ自動ログアウト --- */
-  useEffect(() => {
-    if (!session) return;
-    let last = Date.now();
-    const touch = () => { last = Date.now(); };
-    const evs = ["mousemove", "keydown", "pointerdown", "scroll", "touchstart"];
-    evs.forEach((e) => window.addEventListener(e, touch, { passive: true }));
-    const timer = setInterval(async () => {
-      if (Date.now() - last > IDLE_LIMIT_MS) {
-        await sb().auth.signOut();
-        window.alert("一定時間操作がなかったため、ログアウトしました");
-      }
-    }, 60 * 1000);
-    return () => { evs.forEach((e) => window.removeEventListener(e, touch)); clearInterval(timer); };
-  }, [session]);
-
   /* --- 所属会社の読み込み --- */
   const loadOrg = useCallback(async () => {
-    if (!session || !mfaOk) return;
     await sb().rpc("bootstrap");
     const [p, c, m, f] = await Promise.all([
       sb().from("profiles").select("id,display_name,email,is_hrd_staff").eq("id", session.user.id).single(),
@@ -180,7 +128,7 @@ export default function App() {
     const usable = prof?.is_hrd_staff ? all : all.filter((x) => mine.has(x.id) || links.some((l) => l.status === "active" && l.company_id === x.id && mine.has(l.firm_id)));
     const saved = store.get("hrd.cid");
     setCid((cur) => (cur && usable.some((x) => x.id === cur) ? cur : saved && usable.some((x) => x.id === saved) ? saved : usable[0]?.id ?? null));
-  }, [session, mfaOk]);
+  }, [session]);
   useEffect(() => { loadOrg(); }, [loadOrg]);
 
   /* --- 会社のデータ --- */
@@ -288,18 +236,11 @@ export default function App() {
     return out;
   })();
 
-  if (!supabaseConfigured()) {
-    return <div className="login-wrap"><div className="login"><h1 style={{ fontSize: 20 }}>設定が必要です</h1><p className="muted">環境変数 NEXT_PUBLIC_SUPABASE_URL と NEXT_PUBLIC_SUPABASE_ANON_KEY を設定してください。</p></div></div>;
-  }
-  if (session === undefined) return <div className="login-wrap" aria-busy="true" />;
-  if (!session) return wantsLogin() ? <Login /> : <Landing />;
-  if (mfaOk === null) return <div className="login-wrap" aria-busy="true" />;
-  if (!mfaOk) return <MfaChallenge onVerified={() => { setMfaOk(true); }} onSignOut={() => sb().auth.signOut()} />;
   if (orgLoaded && !isHrd && switchable.length === 0) {
     const k = session.user.user_metadata?.signup_kind;
     return <Onboarding initialKind={k === "client" || k === "accounting_firm" ? (k as SignupKind) : null}
       onDone={async (id, msg) => { await loadOrg(); setCid(id); setScreen(k === "accounting_firm" ? "clients" : "dashboard"); toast(msg); }}
-      onSignOut={() => sb().auth.signOut()} />;
+      onSignOut={() => sb().auth.signOut({ scope: "local" })} />;
   }
 
   const wait = payments.filter((p) => p.status === "pending").length;
@@ -361,7 +302,7 @@ export default function App() {
           <span style={{ fontSize: 11, color: "#A9ACB4" }}>マネーフォワード</span>
           <span style={{ fontSize: 13, fontWeight: 600 }}>{mf?.status === "connected" ? "連携中" : "未連携"}</span>
         </div>
-        <button type="button" className="nav-btn" onClick={() => sb().auth.signOut()}><Icon name="logout" /><span className="grow">ログアウト</span></button>
+        <button type="button" className="nav-btn" onClick={() => sb().auth.signOut({ scope: "local" })}><Icon name="logout" /><span className="grow">ログアウト</span></button>
       </nav>
 
       <main className="main">
@@ -405,7 +346,7 @@ export default function App() {
         {ctx && view === "card" && <Cards ctx={ctx} />}
         {ctx && view === "fb" && <Fb ctx={ctx} />}
         {ctx && view === "folders" && <Folders ctx={ctx} />}
-        {ctx && view === "settings" && <Settings ctx={ctx} />}
+        {ctx && view === "settings" && <Settings ctx={ctx} email={session.user.email ?? ""} />}
         {ctx && view === "clients" && <Clients ctx={ctx} />}
         {ctx && view === "billing" && <Billing ctx={ctx} />}
         {ctx && view === "admin" && isHrd && <Admin ctx={ctx} />}

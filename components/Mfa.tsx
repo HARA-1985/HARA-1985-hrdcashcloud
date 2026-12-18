@@ -13,7 +13,7 @@ export function MfaChallenge({ onVerified, onSignOut }: { onVerified: () => void
     setBusy(true); setErr("");
     const { data } = await sb().auth.mfa.listFactors();
     const factor = data?.totp?.find((f) => f.status === "verified");
-    if (!factor) { setBusy(false); onVerified(); return; }
+    if (!factor) { setBusy(false); setErr("認証情報を確認できませんでした。もう一度お試しください"); return; }
     const { error } = await sb().auth.mfa.challengeAndVerify({ factorId: factor.id, code: code.trim() });
     setBusy(false);
     if (error) setErr("コードが正しくありません");

@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { sb } from "@/lib/supabase";
-import type { SignupKind } from "./Login";
+import type { SignupKind } from "@/lib/auth";
 
 /** ログイン後、まだ会社がない人の初期登録（30日無料が始まる）。登録の種類ごとに導線を分ける */
 export default function Onboarding({ initialKind, onDone, onSignOut }: {

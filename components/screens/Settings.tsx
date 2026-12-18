@@ -4,6 +4,7 @@ import type { Ctx } from "../ctx";
 import { sb } from "@/lib/supabase";
 import { toZenginKana } from "@/lib/zengin";
 import { MfaSettings } from "../Mfa";
+import { PasswordSettings } from "../Password";
 import { ACCOUNT_TITLES, ROLE_LABEL, type AuditLog, type MfAccountMap, type Membership, type Payee, type Role } from "@/lib/types";
 
 type Member = Membership & { name: string; email: string };
@@ -15,10 +16,10 @@ async function authedFetch(path: string, body: unknown) {
   const { data } = await sb().auth.getSession();
   const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${data.session?.access_token ?? ""}` }, body: JSON.stringify(body) });
   const j = await res.json().catch(() => ({}));
-  return { ok: res.ok, ...j } as { ok: boolean; error?: string; url?: string; updated?: number; unmatched?: string[]; invalid?: string[] };
+  return { ok: res.ok, ...j } as { ok: boolean; error?: string; url?: string; sent?: boolean; updated?: number; unmatched?: string[]; invalid?: string[] };
 }
 
-export default function Settings({ ctx }: { ctx: Ctx }) {
+export default function Settings({ ctx, email }: { ctx: Ctx; email: string }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [logs, setLogs] = useState<AuditLog[]>([]);
   const [names, setNames] = useState<Map<string, string>>(new Map());
@@ -41,6 +42,7 @@ export default function Settings({ ctx }: { ctx: Ctx }) {
 
   return (
     <div className="stack" style={{ gap: 20 }}>
+      <PasswordSettings email={email} onDone={() => ctx.toast("パスワードを設定しました")} />
       <CompanySection ctx={ctx} />
       <BanksSection ctx={ctx} />
       <PayeesSection ctx={ctx} />
@@ -300,7 +302,11 @@ function MembersSection({ ctx, members, onChange }: { ctx: Ctx; members: Member[
     setBusy(true);
     const r = await authedFetch("/api/invite", { email: email.trim(), role, companyId: ctx.company.id });
     setBusy(false);
-    if (!r.ok) ctx.toast(r.error ?? "招待できませんでした", true); else { ctx.toast("招待メールを送りました：" + email); setEmail(""); onChange(); }
+    if (!r.ok) ctx.toast(r.error ?? "招待できませんでした", true);
+    else {
+      ctx.toast(r.sent ? "招待メールを送りました：" + email : "メンバーに追加しました。メールは未送信です。ログイン画面から初回設定をご案内ください", !r.sent);
+      setEmail(""); onChange();
+    }
   }
   async function changeRole(uid: string, r: Role) {
     const { error } = await sb().from("memberships").update({ role: r }).eq("company_id", ctx.company.id).eq("user_id", uid);

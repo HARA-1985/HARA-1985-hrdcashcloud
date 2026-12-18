@@ -17,28 +17,36 @@ export async function POST(req: Request) {
   if ("error" in a) return json({ error: a.error }, a.status);
   if (a.role !== "owner") return json({ error: "メンバーの招待はオーナーのみできます" }, 403);
 
-  const origin = process.env.APP_ORIGIN || (req.headers.get("origin") ?? new URL(req.url).origin);
-  // メールは送らず、ログイン用のリンクを発行して招待した人が自分で渡す（メール送信の上限に左右されない）
-  const { data: existing } = await a.admin.from("profiles").select("id").ilike("email", email).maybeSingle();
-  const gen = await a.admin.auth.admin.generateLink({ type: existing ? "magiclink" : "invite", email, options: { redirectTo: origin } });
-  if (gen.error || !gen.data.user) return json({ error: "招待リンクを発行できませんでした：" + (gen.error?.message ?? "") }, 400);
-  const userId = existing?.id ?? gen.data.user.id;
-  // PKCE のクライアントでも使えるよう、トークンのハッシュをアプリに渡して画面側で確認する
-  const p = gen.data.properties;
-  const link = p?.hashed_token ? `${origin}/?token_hash=${encodeURIComponent(p.hashed_token)}&type=${p.verification_type === "invite" ? "invite" : "magiclink"}` : null;
+  const origin = new URL(process.env.APP_ORIGIN || "https://studio.cpa-hara.com").origin;
+  const link = `${origin}/?login`;
+  const { data: existing, error: lookupError } = await a.admin.from("profiles").select("id").eq("email", email).maybeSingle();
+  if (lookupError) return json({ error: "アカウントを確認できませんでした" }, 500);
+  let userId: string, destination = link;
+  if (existing) {
+    // 既存ユーザーには本人以外が使える認証リンクを発行しない。
+    const { data, error } = await a.admin.auth.admin.getUserById(existing.id);
+    if (error || data.user?.email?.toLowerCase() !== email) return json({ error: "アカウントを確認できませんでした" }, 400);
+    userId = existing.id;
+  } else {
+    const gen = await a.admin.auth.admin.generateLink({ type: "invite", email, options: { redirectTo: origin } });
+    if (gen.error || !gen.data.user || !gen.data.properties?.hashed_token) return json({ error: "招待を作成できませんでした" }, 400);
+    userId = gen.data.user.id;
+    // 招待された本人にだけ設定リンクを送る。招待者には共通のログインページだけを返す。
+    destination = `${origin}/?token_hash=${encodeURIComponent(gen.data.properties.hashed_token)}&type=invite`;
+  }
   const { error } = await a.admin.from("memberships").upsert({ company_id: body.companyId, user_id: userId, role });
   if (error) return json({ error: error.message }, 400);
   await a.admin.from("audit_logs").insert({ company_id: body.companyId, actor: a.user.id, action: "insert", table_name: "memberships", detail: { email, role } });
-  // 自社のメールサーバーが設定されていれば招待メールを送る（失敗してもリンクは返す）
+  // 自社のメールサーバーが設定されていれば招待メールを送る
   let sent = false, mailError: string | null = null;
-  if (link && mailConfigured()) {
+  if (mailConfigured()) {
     const { data: co } = await a.admin.from("companies").select("name").eq("id", body.companyId).maybeSingle();
     const name = co?.name ?? "";
     try {
       await sendMail(email, `${name}　HRD資金繰りクラウドへの招待`,
-        `${name} の HRD資金繰りクラウドに招待されました。\n\n下のリンクを開くとログインできます（1回限り有効）。\n${link}\n\nリンクの期限が切れた場合は、${origin}/?login からメールアドレスでログインしてください。\n\nHRD総合事務所株式会社`);
+        `${name} の HRD資金繰りクラウドに招待されました。\n\n${existing ? "メールアドレスとパスワードでログインしてください。" : "リンクから初回のパスワードを設定してください。"}\n${destination}\n\nパスワード未設定の場合やリンクの有効期限が切れた場合は、${link} の「パスワードの初回設定・再設定」をご利用ください。\n\nHRD総合事務所株式会社`);
       sent = true;
-    } catch (e) { mailError = (e as Error).message; }
+    } catch { mailError = "招待メールを送信できませんでした"; }
   }
   return json({ ok: true, link, existing: !!existing, sent, mailError });
 }
