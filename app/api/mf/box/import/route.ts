@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { authorize, json } from "@/lib/server";
-import { listBoxFiles, type BoxFile } from "@/lib/box-list";
+import { folderPathOf, listBoxFiles, type BoxFile } from "@/lib/box-list";
+import { confirmedInvoice, eligible, screenBox, type Screening } from "@/lib/billing-document";
 import { parseBoxName } from "@/lib/boxname";
 import { extractInvoice, fromBoxMeta, type Extracted } from "@/lib/extract";
 import { BoxInternalFile, BoxScopeMissing, MfApiError, MfNotConnected, boxDownload, boxErrorCode, boxRequest, mfConfig } from "@/lib/mf";
@@ -29,9 +30,12 @@ export async function POST(req: Request) {
   if (!ids.length) return json({ error: "取り込むファイルを選んでください" }, 400);
   const docType = body.docType === "receipt" ? "receipt" : "invoice";
 
-  const results: { fileId: string; ok: boolean; docId?: string; fileName?: string; message?: string; internal?: boolean; extracted?: Extracted; linked?: boolean; exists?: boolean }[] = [];
+  const results: { fileId: string; ok: boolean; docId?: string; fileName?: string; message?: string; internal?: boolean; extracted?: Extracted; linked?: boolean; exists?: boolean; skipped?: Screening }[] = [];
   const checkOnly = body.checkOnly === true;
   const linkOnly = !checkOnly && body.linkOnly === true;
+  const confirmed = !checkOnly && ids.length === 1 && body.confirmedInvoiceId === ids[0];
+  const expected = body.group === "payment" ? "payment" : "invoice";
+  const inScope = (s: Screening) => eligible(s) && (confirmed || s.kind === expected);
   const pageCache = new Map<number, BoxFile[]>();
   const bucket = await a.admin.storage.getBucket("inbox");
   const privateBucket = !!bucket.data && bucket.data.public === false;
@@ -72,6 +76,12 @@ export async function POST(req: Request) {
       const name = String(f.file_name ?? "box-file").replace(/[\x00-\x1f\x7f/\\]/g, "_").slice(0, 200);
       verifiedLink = /\.(pdf|png|jpe?g|heic|webp)$/i.test(name);
       if ((linkOnly || listOnly) && !verifiedLink) throw new Error("PDF・画像を選んでください");
+      const screening = confirmed ? confirmedInvoice : screenBox(f, ownNames, folderPathOf(f) ?? "");
+      // ファイル名・種別で対象外と分かれば、ダウンロードもAI読取も行わない。
+      if (docType === "invoice" && !inScope(screening)) {
+        results.push({ fileId: fid, ok: false, skipped: screening, message: screening.reason + "。保存していません" });
+        continue;
+      }
       if (listOnly && checkOnly) {
         results.push({ fileId: fid, ok: false, internal: true, message: "Boxの原本と個別情報は取得制限があります。一覧で書類を確認できました。「原本リンクで登録」を利用してください。保存はしていません。" });
         continue;
@@ -84,7 +94,7 @@ export async function POST(req: Request) {
       let extracted: Extracted | undefined;
       // Boxの本人認証済みメタデータのみで原本へのリンクを登録することもできる。
       if (linkOnly) {
-        if (docType === "invoice") extracted = { ...fromBoxMeta(f), method: "box" };
+        if (docType === "invoice") extracted = { ...fromBoxMeta(f), method: "box", screening };
       } else {
         if (!privateBucket) throw new Error("非公開の一時保管先 inbox を確認できません。原本リンクで登録できます");
         const bytes = await boxDownload(cfg, a.admin, body.companyId, fid, MAX_BYTES);
@@ -92,7 +102,14 @@ export async function POST(req: Request) {
         mime = sniff(bytes);
         if (!mime) throw new Error("PDF・画像以外のファイルは取り込めません");
         if (!checkOnly) {
-          if (docType === "invoice") extracted = await extractInvoice(bytes, mime, f, ownNames).catch(() => ({ method: "none" as const }));
+          if (docType === "invoice") {
+            const result = await extractInvoice(bytes, mime, f, ownNames, name, confirmed);
+            if (!inScope(result.screening)) {
+              results.push({ fileId: fid, ok: false, skipped: result.screening, message: result.screening.reason });
+              continue;
+            }
+            extracted = result;
+          }
           path = `${body.companyId}/${crypto.randomUUID()}-${name.replace(/[^\w.\-]+/g, "_")}`;
           const up = await a.admin.storage.from("inbox").upload(path, bytes, { contentType: mime, upsert: false });
           if (up.error) throw new Error("一時保管に失敗しました。原本リンクで登録できます");

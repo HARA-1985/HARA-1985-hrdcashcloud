@@ -2,6 +2,7 @@ import { authorize, json } from "@/lib/server";
 import { BoxScopeMissing, MfNotConnected, mfConfig } from "@/lib/mf";
 import { fieldKeys, folderPathOf, isDocFile, listBoxFiles } from "@/lib/box-list";
 import { fromBoxMeta } from "@/lib/extract";
+import { screenBox } from "@/lib/billing-document";
 
 /**
  * クラウドBoxの書類（PDF・画像）をフォルダ情報つきで一括取得する。読み取りのみ。
@@ -33,12 +34,15 @@ export async function POST(req: Request) {
     // 原因調査用：項目名と件数だけを記録（ファイル名・金額などの値は記録しない）
     console.info(JSON.stringify({ tag: "box_folder_scan", company: body.companyId, files: files.length, docs: docs.length, withFolder, truncated, fields: fieldKeys(files) }));
 
+    const { data: co } = await a.admin.from("companies").select("name").eq("id", body.companyId).single();
     const items = docs.map((f) => {
+      const folder = folderPathOf(f) ?? "";
+      const screening = screenBox(f, [co?.name ?? ""], folder);
       const meta = fromBoxMeta(f);
       const dateRaw = ["transaction_date", "issued_at", "created_at", "uploaded_at", "updated_at"].map((k) => f[k]).find((v) => typeof v === "string") as string | undefined;
       return {
         id: String(f.file_id), page: pages.get(String(f.file_id)), name: String(f.file_name ?? ""), size: Number(f.content_length ?? 0),
-        folder: folderPathOf(f) ?? "", imported: done.has(String(f.file_id)),
+        folder, screening, imported: done.has(String(f.file_id)),
         payee: meta.payee ?? null, amount: meta.amount ?? null, date: meta.issue ?? (dateRaw ? dateRaw.slice(0, 10) : null),
       };
     });
