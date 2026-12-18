@@ -85,12 +85,12 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
     const all = viewPayments(ctx.payments, ctx.banks);
     const thisM = all.filter((p) => sameMonth(p.d, today));
     const soon = all.filter((p) => p.d >= today && (p.d.getTime() - today.getTime()) / 864e5 <= 3 && p.status !== "paid").length;
-    const wait = all.filter((p) => p.status === "pending").length;
+
     const group = (xs: typeof all) => { const m = new Map<string, number>(); xs.forEach((p) => m.set(p.bankName, (m.get(p.bankName) ?? 0) + p.amount)); return [...m.entries()].sort((a, b) => b[1] - a[1]); };
     const pmStart = new Date(today.getFullYear(), today.getMonth() + pm, 1);
     const pmAll = projectFixed(all, new Date(today.getFullYear(), today.getMonth() + pm + 1, 0)).filter((p) => sameMonth(p.d, pmStart));
     const pg = new Map<string, number>(); pmAll.forEach((p) => pg.set(p.payee_name, (pg.get(p.payee_name) ?? 0) + p.amount));
-    return { today, soon, wait, banks: group(thisM), payees: [...pg.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5), pmTotal: sum(pmAll, (p) => p.amount), pmStart };
+    return { today, soon, banks: group(thisM), payees: [...pg.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5), pmTotal: sum(pmAll, (p) => p.amount), pmStart };
   }, [ctx.payments, ctx.banks, pm]);
 
   const mLabel = `${v.today.getMonth() + 1}月`;
@@ -98,7 +98,7 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
   const fmtTime = mf.fetched ? new Date(mf.fetched).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
 
   const alerts = ([
-    ["承認待ち", v.wait, "件", "schedule"],
+
     ["3日以内の支払", v.soon, "件", "schedule"],
     ["安全ラインを下回る週", plan?.low ?? 0, "週", null],
   ] as [string, number, string, Screen | null][]).filter(([, n]) => n > 0);
@@ -138,7 +138,7 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
         {pending.slice(0,4).map(r=><div className="row" key={r.docId} style={{gap:12,fontSize:13}}>
           <span className="num" style={{color:r.due<toISO(v.today)?R:INK}}>{r.due}</span><span className="grow">{r.customer}</span>
           <strong className="num">{yen(r.amount)}</strong><button className="btn btn-sm" onClick={()=>ctx.openDoc(r.docId)}>原本</button></div>)}
-        {plan && <span className="muted" style={{fontSize:12}}>見込期間の請求書分（入金済を含む）{yen(sum(plan.events,r=>r.amount))}。前月末の売掛金から発行済み・発行日不明の請求額を差し引き、残りの{yen(plan.residual)}を{ml(plan.m1)}末の入金見込としています。</span>}
+        {plan && <span className="muted" style={{fontSize:12}}>見込期間の入金明細（入金済を含む）{yen(sum(plan.events,r=>r.amount))}。前月末の売掛金から発行済み・発行日不明の請求額を差し引き、残りの{yen(plan.residual)}を{ml(plan.m1)}末の入金見込としています。</span>}
       </section>
       {ctx.payments.length > 0 ? (
         <>
@@ -194,7 +194,7 @@ export default function Cash({ ctx }: { ctx: Ctx }) {
       ) : !ctx.loading && (
         <div className="card empty" style={{ padding: 40 }}>
           <p style={{ fontSize: 15, fontWeight: 700, color: INK, margin: "0 0 12px" }}>支払予定がありません</p>
-          {ctx.canWrite && <button className="btn btn-primary" type="button" onClick={() => ctx.go("invoice")}>書類を登録</button>}
+          {ctx.canWrite && <button className="btn btn-primary" type="button" onClick={() => ctx.go("schedule")}>支払予定を追加</button>}
         </div>
       )}
     </div>

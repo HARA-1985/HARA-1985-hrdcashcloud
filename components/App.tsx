@@ -13,7 +13,8 @@ import type { Ctx, Screen } from "./ctx";
 import Dashboard from "./screens/Dashboard";
 import Cash from "./screens/Cash";
 import Monthly from "./screens/Monthly";
-import Receivables from "./screens/Receivables";
+import CashBook from "./screens/CashBook";
+import { projected } from "@/lib/cash-book";
 import Schedule from "./screens/Schedule";
 import Upload from "./screens/Upload";
 import Cards from "./screens/Cards";
@@ -31,15 +32,16 @@ type Mode = "budget" | "cash";
 /** 予算と資金繰りで切り替えるメニュー */
 const NAV_MODE: Record<Mode, [Screen, string][]> = {
   budget: [["dashboard", "ダッシュボード"], ["budget", "予算"]],
-  cash: [["cash", "ダッシュボード"], ["receivables", "入金予定"], ["schedule", "支払予定"], ["monthly", "月別推移"], ["invoice", "書類の登録"], ["fb", "FBデータ"]],
+  cash: [["receivables", "入出金予定"], ["cash", "残高見通し"], ["monthly", "月別推移"], ["operations","振込・会計連携"], ["legacy","その他の取込"]],
 };
-const REGISTER: Screen[] = ["invoice", "issued", "expense", "card"];
-const modeOf = (s: Screen): Mode | null => (NAV_MODE.budget.some(([k]) => k === s) ? "budget" : NAV_MODE.cash.some(([k]) => k === s) || REGISTER.includes(s) ? "cash" : null);
+const REGISTER: Screen[] = ["legacy","expense","card"];
+const books:Screen[]=["receivables","schedule","issued","invoice"];
+const modeOf = (s: Screen): Mode | null => (NAV_MODE.budget.some(([k]) => k === s) ? "budget" : NAV_MODE.cash.some(([k]) => k === s) || REGISTER.includes(s) || books.includes(s) ? "cash" : null);
 /** 期限切れでも開ける画面 */
 const ALWAYS_OPEN: Screen[] = ["billing", "clients", "admin"];
 const ROLE_ORDER: Role[] = ["owner", "approver", "member", "viewer"];
 const TITLES: Record<Screen, string> = {
-  dashboard: "ダッシュボード", cash: "ダッシュボード", monthly: "月別推移", receivables: "入金予定", issued: "書類の登録", schedule: "支払予定", invoice: "書類の登録", expense: "書類の登録",
+  dashboard: "ダッシュボード", cash: "残高見通し", operations:"振込・会計連携", legacy:"その他の取込", monthly: "月別推移", receivables: "入金予定", issued: "書類の登録", schedule: "支払予定", invoice: "書類の登録", expense: "書類の登録",
   card: "書類の登録", fb: "FBデータ作成", folders: "書類フォルダ", settings: "設定",
   clients: "顧問先", billing: "プラン", admin: "管理",
   budget: "予算", accounts: "アカウント",
@@ -65,6 +67,7 @@ function Workspace({ session }: { session: Session }) {
   const [screen, setScreen] = useState<Screen>("dashboard");
   const [mode, setMode] = useState<Mode>("budget");
   useEffect(() => { const m = modeOf(screen); if (m) setMode(m); }, [screen]);
+  const [cancelled,setCancelled]=useState<Payment[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [payees, setPayees] = useState<Payee[]>([]);
@@ -142,7 +145,7 @@ function Workspace({ session }: { session: Session }) {
     const c = sb();
     const [pay, bk, pe, dc, cd, mfc] = await Promise.all([
       allRows<Payment>((lo, hi) => c.from("payments").select("*", { count: "exact" }).eq("company_id", cid)
-        .neq("status", "cancelled").order("due_date").order("id").range(lo, hi)),
+        .order("due_date").order("id").range(lo, hi)),
       c.from("bank_accounts").select("*").eq("company_id", cid).order("created_at"),
       c.from("payees").select("*").eq("company_id", cid).order("name"),
       allRows<Doc>((lo, hi) => c.from("documents").select("*,payments(id)", { count: "exact" }).eq("company_id", cid)
@@ -154,7 +157,8 @@ function Workspace({ session }: { session: Session }) {
     setLoadedCompany(cid);
     const err = [pay, bk, pe, dc, cd].find((r) => r.error);
     if (err?.error) toast("読み込みに失敗しました：" + err.error.message, true);
-    setPayments((prev) => pay.data ?? prev.filter((p) => p.company_id === cid));
+    setCancelled(prev=>pay.data?.filter(p=>p.status==="cancelled") ?? prev.filter(p=>p.company_id===cid));
+    setPayments((prev) => pay.data?.filter(p=>p.status!=="cancelled") ?? prev.filter((p) => p.company_id === cid));
     setBanks((bk.data as BankAccount[]) ?? []);
     setPayees((pe.data as Payee[]) ?? []);
     setDocs((prev) => dc.data ?? prev.filter((d) => d.company_id === cid));
@@ -198,12 +202,13 @@ function Workspace({ session }: { session: Session }) {
     return {
       userId: session.user.id, me, company, role, isHrd, companies, firmClients, access, selectCompany,
       canWrite: role !== "viewer", canApprove: role === "owner" || role === "approver", isOwner: role === "owner",
+      cancelled:loadedCompany===cid ? cancelled : [],
       payments: loadedCompany === cid ? payments : [], banks: loadedCompany === cid ? banks : [],
       payees: loadedCompany === cid ? payees : [], docs: loadedCompany === cid ? docs : [],
       cards: loadedCompany === cid ? cards : [], mf: loadedCompany === cid ? mf : null, loading, q,
       reload, reloadOrg: loadOrg, toast, go: setScreen, openDoc: setDocId, setPayments,
     };
-  }, [loadedCompany, cid, session, company, role, me, isHrd, companies, firmClients, access, selectCompany, payments, banks, payees, docs, cards, mf, loading, q, reload, loadOrg, toast]);
+  }, [loadedCompany, cid, session, company, role, me, isHrd, companies, firmClients, access, selectCompany, payments, cancelled, banks, payees, docs, cards, mf, loading, q, reload, loadOrg, toast]);
 
   // 期限切れのときは業務画面を開かず、お申し込み画面へ
   const view: Screen = expired && !ALWAYS_OPEN.includes(screen) ? "billing" : screen;
@@ -216,7 +221,9 @@ function Workspace({ session }: { session: Session }) {
     ...(company && company.kind !== "hrd" ? [["billing", "プラン"] as [Screen, string]] : []),
     ...(isHrd ? [["admin", "管理"] as [Screen, string]] : []),
   ];
-  const title = view === "clients" && company?.kind === "client" ? "会計事務所" : TITLES[view];
+  const planning=useMemo(()=>ctx?{...ctx,payments:projected(ctx.docs,ctx.payments)}:null,[ctx]);
+  const book=books.includes(view);
+  const title = book?"入出金予定":view === "clients" && company?.kind === "client" ? "会計事務所" : TITLES[view];
 
   // 会社切り替えメニューのグループ：自分の事務所・自社 → 事務所ごとの顧問先 → その他（HRD管理者のみ）
   const groups = (() => {
@@ -244,7 +251,7 @@ function Workspace({ session }: { session: Session }) {
       onSignOut={() => sb().auth.signOut({ scope: "local" })} />;
   }
 
-  const wait = payments.filter((p) => p.status === "pending").length;
+
 
   return (
     <div className="shell">
@@ -270,17 +277,17 @@ function Workspace({ session }: { session: Session }) {
         )}
         <div className="seg seg-dark" role="tablist" aria-label="表示の切り替え">
           {([["budget", "予算"], ["cash", "資金繰り"]] as [Mode, string][]).map(([m, l]) => (
-            <button key={m} type="button" role="tab" aria-selected={mode === m} disabled={!ctx || expired} onClick={() => { setMode(m); setScreen(m === "budget" ? "dashboard" : "cash"); }}>{l}</button>
+            <button key={m} type="button" role="tab" aria-selected={mode === m} disabled={!ctx || expired} onClick={() => { setMode(m); setScreen(m === "budget" ? "dashboard" : "receivables"); }}>{l}</button>
           ))}
         </div>
         <div className="stack" style={{ gap: 4 }}>
           {nav.map(([k, label]) => {
-            const on = view === k || (k === "invoice" && REGISTER.includes(view));
+            const on = view === k || (k === "legacy" && REGISTER.includes(view)) || (k==="receivables" && book);
             return (
               <button key={k} type="button" className={"nav-btn" + (on ? " is-active" : "")} onClick={() => setScreen(k)} disabled={!ctx || (expired && !ALWAYS_OPEN.includes(k))} aria-current={on ? "page" : undefined}>
                 <Icon name={k === "cash" ? "dashboard" : k} />
                 <span className="grow">{label}</span>
-                {k === "schedule" && wait > 0 && <span className="badge num">{wait}</span>}
+
               </button>
             );
           })}
@@ -312,12 +319,12 @@ function Workspace({ session }: { session: Session }) {
             <span className="lbl">{todayLabel()}{company ? ` ・ ${company.name}` : ""}</span>
             <h1 style={{ fontSize: 26, fontWeight: 700, letterSpacing: "-.01em" }}>{title}</h1>
           </div>
-          <div style={{ position: "relative", flex: "0 1 320px", minWidth: 200 }}>
+          {!book && <div style={{ position: "relative", flex: "0 1 320px", minWidth: 200 }}>
             <span style={{ position: "absolute", left: 13, top: 13 }}><Icon name="search" color="#5B5F68" /></span>
             <label htmlFor="q" className="sr">相手先・内容で検索</label>
-            <input id="q" className="inp srch" type="search" placeholder="相手先・内容で検索" value={q} onChange={(e) => { setQ(e.target.value); if (e.target.value && screen !== "schedule" && screen !== "receivables" && screen !== "issued") setScreen("schedule"); }} />
-          </div>
-          {ctx?.canWrite && !expired && (
+            <input id="q" className="inp srch" type="search" placeholder="相手先・内容で検索" value={q} onChange={(e) => { setQ(e.target.value); if (e.target.value && screen !== "schedule" && screen !== "operations" && screen !== "receivables" && screen !== "issued") setScreen("schedule"); }} />
+          </div>}
+          {!book && ctx?.canWrite && !expired && (
             <button type="button" className="btn btn-primary" onClick={() => setScreen("invoice")}><Icon name="plus" size={16} width={2.2} />書類を登録</button>
           )}
         </header>
@@ -333,18 +340,19 @@ function Workspace({ session }: { session: Session }) {
           </div>
         )}
         {ctx && view === "dashboard" && <Dashboard ctx={ctx} />}
-        {ctx && view === "cash" && <Cash ctx={ctx} />}
+        {planning && view === "cash" && <Cash ctx={planning} />}
         {ctx && REGISTER.includes(view) && (
           <div className="seg" role="tablist" aria-label="書類の種類" style={{ alignSelf: "flex-start", flexWrap:"wrap", height:"auto" }}>
-            {([["invoice", "受取請求書（支払）"], ["issued","発行請求書（入金）"], ["expense", "立替経費"], ["card", "クレジットカード"]] as [Screen, string][]).map(([k, l]) => (
+            {([["legacy", "支払データ・詳細登録"], ["expense", "立替経費"], ["card", "クレジットカード"]] as [Screen, string][]).map(([k, l]) => (
               <button key={k} type="button" role="tab" aria-selected={view === k} onClick={() => setScreen(k)}>{l}</button>
             ))}
           </div>
         )}
-        {ctx && view === "monthly" && <Monthly ctx={ctx} />}
-        {ctx && (view === "receivables" || view === "issued") && <Receivables key={ctx.company.id+view} ctx={ctx} register={view==="issued"} />}
-        {ctx && view === "schedule" && <Schedule ctx={ctx} />}
-        {ctx && (view === "invoice" || view === "expense") && <Upload key={ctx.company.id + view} ctx={ctx} mode={view} />}
+        {planning && view === "monthly" && <Monthly ctx={planning} />}
+        {ctx && book && <CashBook key={ctx.company.id+view} ctx={ctx} side={view==="invoice"||view==="schedule"?"out":"in"} importing={view==="invoice"||view==="issued"}/>}
+        {ctx && view==="operations" && <><div className="row wrap" style={{gap:12}}><button className="btn" onClick={()=>ctx.go("fb")}>FBデータ作成</button><span className="muted">振込用の承認とMF会計への送信を行います。資金繰りの予定は承認なしで反映されます。</span></div><Schedule ctx={ctx}/></>}
+        {ctx && (view==="legacy" || view==="expense") && <Upload key={ctx.company.id+view} ctx={ctx} mode={view==="legacy"?"invoice":"expense"}/>}
+
         {ctx && view === "card" && <Cards ctx={ctx} />}
         {ctx && view === "fb" && <Fb ctx={ctx} />}
         {ctx && view === "folders" && <Folders ctx={ctx} />}
@@ -352,7 +360,7 @@ function Workspace({ session }: { session: Session }) {
         {ctx && view === "clients" && <Clients ctx={ctx} />}
         {ctx && view === "billing" && <Billing ctx={ctx} />}
         {ctx && view === "admin" && isHrd && <Admin ctx={ctx} />}
-        {ctx && view === "budget" && <Budget key={ctx.company.id} ctx={ctx} />}
+        {planning && view === "budget" && <Budget key={planning.company.id} ctx={planning} />}
         {ctx && view === "accounts" && ctx.isOwner && <Accounts ctx={ctx} />}
       </main>
 
