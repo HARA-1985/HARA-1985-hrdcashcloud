@@ -4,6 +4,10 @@ import { DOMParser } from "@xmldom/xmldom";
 import { strToU8, zipSync } from "fflate";
 import { POST as box } from "../app/api/mf/box/import/route";
 import { POST as folder } from "../app/api/mf/box/folder/route";
+import { POST as manual } from "../app/api/documents/extract/route";
+import { confirmedInvoice, eligible, screenBox, screenName, screenText } from "../lib/billing-document";
+import { parseBoxName } from "../lib/boxname";
+import { extractInvoice } from "../lib/extract";
 import { readTables } from "../lib/budget-file";
 import { tablesFromSheet, compile } from "../lib/budget-import";
 import { fyMonths } from "../lib/budget";
@@ -12,6 +16,67 @@ import { allRows } from "../lib/pages";
 import type { Doc } from "../lib/types";
 
 Object.assign(globalThis, { DOMParser });
+
+test("請求書・支払指示の判別。金額や振込日があっても証憑・精算・入出金・契約・発行側は除外", () => {
+  for (const name of ["【１２２５振込】取引先 御 請 求 書(12500円).pdf","請求明細書.pdf","INVOICE_1234.PDF","年間契約請求書.pdf"]) {
+    assert.equal(screenName(name).kind,"invoice",name);
+  }
+  for (const name of ["【1203振込】経理(8500円).pdf","【1126振替】利用料.pdf","支払通知書.pdf","納付書.pdf","口座振替のお知らせ.pdf","12月末支払_報酬.pdf"]) {
+    assert.equal(screenName(name).kind,"payment",name);
+  }
+  for (const name of ["通勤手当_交通費精算書","立替経費精算書","入出金明細","領収証","領収書兼請求書","見積書","契約書","在庫表","勤務報告書","出張報告書","振込済_支払通知書","納品書","注文書","発行済請求書","売上請求書","返金","小口用"]) {
+    const fileName = "【1203振込】" + name + "(8500円).pdf";
+    assert.equal(screenName(fileName).kind,"exclude",name);
+    assert.ok(parseBoxName({fileName,folder:"",boxId:"test"},2026).skip,name);
+  }
+  assert.equal(screenName("顧客御中_請求書.pdf",["自社"]).kind,"review");
+  assert.equal(screenName("株式会社自社御中_請求書.pdf",["自社"]).kind,"invoice");
+  assert.equal(screenName("請求書.pdf",[],"売掛/発行済").kind,"exclude");
+  assert.equal(screenBox({file_name:"scan.pdf",document_type:"invoice"}).kind,"invoice");
+  assert.equal(screenBox({file_name:"請求書.pdf",document_type:"receipt"}).kind,"exclude");
+  assert.equal(screenBox({file_name:"scan.pdf",partner_name:"会社",amount:1000,transaction_date:"2026-05-01"}).kind,"review");
+});
+
+test("本文の表題を優先し、金額・登録番号だけで請求書にしない", () => {
+  const unknown = screenName("001.pdf"), invoice = screenName("請求書.pdf");
+  assert.equal(screenText("御 請 求 書\n今回請求額 30,000円\n領収書は発行しません",unknown).kind,"invoice");
+  assert.equal(screenText("支払通知書\n振込金額 30,000円",unknown).kind,"payment");
+  assert.equal(screenText("発行元：株式会社自社\n御請求書",unknown,["自社"]).kind,"exclude");
+  for (const t of ["見積書\n合計 20,000円","領収書\n適格請求書発行事業者番号 T1234567890123", "請求書 支払済み","入出金明細 請求金額 20,000円"])
+    assert.equal(screenText(t,invoice).kind,"exclude",t);
+  assert.equal(eligible(screenText("合計 20,000円\n登録番号 T1234567890123",unknown)),false);
+});
+
+test("既存の未登録書類も分類し、確認後の復帰と除外を保存。支払登録済みは対象にしない", () => {
+  const row = {doc_type:"invoice",file_name:"立替経費精算書.pdf",mf_box_file_id:"a",payments:[],ocr:{amount:900}} as unknown as Doc;
+  assert.equal(awaitingPayment(row),false);
+  const restored = {...row,ocr:{screening:confirmedInvoice}};
+  assert.equal(awaitingPayment(restored),true);
+  assert.equal(awaitingPayment({...restored,payments:[{id:"1"}]}),false);
+  assert.equal(awaitingPayment({...row,file_name:"請求書.pdf",ocr:{screening:{kind:"exclude",reason:"手動"}}}),false);
+  assert.equal(awaitingPayment({...row,doc_type:"receipt"}),true);
+});
+
+test("AIは書類の種類も返す。除外・判定不能の情報は金額として採用しない", async t => {
+  const original = process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY="test";
+  t.after(() => { if (original) process.env.ANTHROPIC_API_KEY=original; else delete process.env.ANTHROPIC_API_KEY; });
+  let requests=0;
+  let kind:string|undefined="exclude";
+  t.mock.method(globalThis,"fetch",async()=>{
+    requests++;
+    return Response.json({content:[{type:"text",text:JSON.stringify({kind,payee:"会社",amount:2000})}]});
+  });
+  const run=(name:string)=>extractInvoice(new Uint8Array([1]),"image/png",null,[],name);
+  assert.equal((await run("領収書.png")).screening.kind,"exclude");
+  assert.equal((await run("交通費精算書.png")).amount,undefined);
+  assert.equal(requests,0);
+  assert.equal((await run("scan.png")).amount,undefined);
+  kind=undefined;
+  assert.equal((await run("scan.png")).screening.kind,"review");
+  kind="invoice";
+  assert.equal((await run("scan.png")).amount,2000);
+});
 const months = fyMonths(2026, 5);
 const header = Array.from({length:12}, (_,i) => ((i+4)%12+1) + "月");
 const csv = (s: string) => readTables(strToU8(s), "a.csv").flatMap(tablesFromSheet);
@@ -67,7 +132,7 @@ test("PowerPoint内のExcelから表示用縮尺とふりがなを除去し、�
 test("返却上限超過でも全件取得し、空の紐付けのみ登録待ちに戻す",async()=>{
   const r=await allRows<number>(async (i,j)=>({data:Array.from({length:Math.min(1234-i,200,j-i+1)},(_,n)=>i+n),count:1234,error:null}));
   assert.equal(r.data?.at(-1),1233);
-  const doc={doc_type:"invoice",mf_box_file_id:"x",payments:[]} as unknown as Doc;
+  const doc={doc_type:"invoice",file_name:"請求書.pdf",mf_box_file_id:"x",payments:[]} as unknown as Doc;
   assert.ok(awaitingPayment(doc));
   assert.equal(awaitingPayment({...doc,payments:[{id:"done"}]}),false);
   assert.equal(awaitingPayment({...doc,payments:undefined}),false);
@@ -90,6 +155,8 @@ test("Boxの認可・ページ送り・非公開バケット・取得テスト�
     if (p==="/rest/v1/rpc/svc_company_role") return json([{role,usable:true}]);
     if (p==="/rest/v1/rpc/mf_token_get") return json([{access_token:"test",refresh_token:"test",scope:"mfc/box/files.read",expires_at:"2099-01-01"}]);
     if (p==="/storage/v1/bucket/inbox") return json({id:"inbox",public:misconfigured});
+    if (p==="/storage/v1/object/inbox/"+companyId+"/"+fid+"-screen")
+      return new Response(new Uint8Array([1]),{headers:{"Content-Type":"image/jpeg"}});
     if (p.startsWith("/storage/v1/object/inbox/")) { uploads++; return json({Key:"file"}); }
     if (p==="/rest/v1/companies") return json({name:"テスト会社"});
     if (p==="/rest/v1/documents") {
@@ -112,6 +179,7 @@ test("Boxの認可・ページ送り・非公開バケット・取得テスト�
   const list=await (await folder(req({page:41}))).json();
   assert.equal(list.items?.[0]?.id,fid,JSON.stringify(list));
   assert.equal(list.items[0].page,41);
+  assert.equal(list.items[0].screening.kind,"invoice");
   const run=async (opts:object)=> (await (await box(req(opts))).json()).results[0];
   assert.equal((await run({checkOnly:true})).ok,true);
   assert.equal(writes+uploads,0);
@@ -145,6 +213,25 @@ test("Boxの認可・ページ送り・非公開バケット・取得テスト�
   assert.equal((await run({docType:"receipt"})).ok,true);
   assert.equal(uploads,1);
   assert.equal(stored.doc_type,"receipt");
+  const previous = stored;
+  const count = downloads;
+  file.file_name="【1126振込】交通費精算書(5000円).pdf";
+  assert.equal((await run({})).skipped.kind,"exclude");
+  assert.equal((await run({linkOnly:true})).skipped.kind,"exclude");
+  file.file_name="支払通知書.pdf";
+  assert.equal((await run({linkOnly:true})).skipped.kind,"payment");
+  file.file_name="scan.pdf";
+  assert.equal((await run({linkOnly:true})).skipped.kind,"review");
+  assert.equal(stored,previous);
+  assert.equal(downloads,count);
+  assert.equal(uploads,1);
+  const held=await (await manual(req({uploadId:fid,fileName:"契約書.jpg"}))).json();
+  assert.equal(held.extracted.screening.kind,"exclude", JSON.stringify(held));
+  assert.equal((await manual(req({uploadId:"../other",fileName:"test.jpg"}))).status,400);
+  assert.equal((await run({linkOnly:true,confirmedInvoiceId:fid})).ok,true);
+  assert.deepEqual((stored.ocr as {screening:unknown}).screening,confirmedInvoice);
+  file.file_name="支払通知書.pdf";
+  assert.equal((await run({linkOnly:true, group:"payment"})).extracted.screening.kind,"payment");
   duplicate=true;
   assert.equal((await run({})).exists,true);
   assert.equal(uploads,1);

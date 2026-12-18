@@ -1,3 +1,5 @@
+import { eligible, screenName } from "./billing-document";
+
 /**
  * クラウドBoxのファイル名から支払情報を読み取る。
  * 例：_【1126振替】ヤマト運輸請求書-01_20261031(14460)人形町.pdf
@@ -24,6 +26,8 @@ export function parseBoxName(r: BoxRow, year: number): ParsedPay {
   const raw = z2h(r.fileName);
   const base: ParsedPay = { ...r, due: null, method: null, payee: "", item: "", amount: null };
   if (!/\.(pdf|png|jpe?g)$/i.test(raw)) return { ...base, skip: "PDF・画像以外" };
+  const decision = screenName(raw, [], r.folder);
+  if (!eligible(decision)) return { ...base, skip: decision.reason };
   const name = raw.replace(/\.[^.]+$/, "");
   // 振替日・方法：【1126振替】／【1031振込・源泉あり】／(10.31振込)
   const m = name.match(/[【(（]\s*(\d{1,2})\.?(\d{2})\s*(?:までに)?\s*(振替|振込)[^】]*?[】)）]/);

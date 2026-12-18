@@ -60,7 +60,7 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
   }
 
   const toggle = (id: string) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
-  const waiting = ctx.docs.filter(awaitingPayment);
+  const waiting = ctx.docs.filter(d => awaitingPayment(d, ctx.company.name));
   const pendingPicked = rows.filter((p) => picked.has(p.id) && p.status === "pending").map((p) => p.id);
 
   const Pills = <T extends string>({ opts, val, set }: { opts: [T, string][]; val: T; set: (v: T) => void }) => (
@@ -80,11 +80,11 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
       </div>
 
       {ctx.canWrite && waiting.length > 0 && <section className="card pad row wrap" style={{ gap: 10 }}>
-        <strong>Boxから取り込み済み・支払予定の登録待ち</strong>
+        <strong>支払予定の登録待ち</strong>
         {(["invoice", "receipt"] as const).map((type) => {
           const count = waiting.filter((d) => d.doc_type === type).length;
           return count > 0 && <button key={type} className="btn btn-sm" onClick={() => ctx.go(type === "invoice" ? "invoice" : "expense")}>
-            {type === "invoice" ? "請求書" : "立替経費"} {count}件を確認
+            {type === "invoice" ? "請求書・支払データ" : "立替経費"} {count}件を確認
           </button>;
         })}
       </section>}

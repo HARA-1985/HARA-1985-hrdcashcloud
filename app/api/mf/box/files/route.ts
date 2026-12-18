@@ -1,4 +1,6 @@
 import { authorize, json } from "@/lib/server";
+import { screenBox } from "@/lib/billing-document";
+import { folderPathOf } from "@/lib/box-list";
 import { BoxScopeMissing, MfApiError, MfNotConnected, boxErrorCode, boxRequest, mfConfig } from "@/lib/mf";
 
 const DATE_KEYS = ["transaction_date", "issued_at", "issue_date", "created_at", "uploaded_at", "registered_at", "updated_at"];
@@ -31,6 +33,7 @@ export async function POST(req: Request) {
   const q = typeof body.q === "string" ? body.q.trim().toLowerCase().slice(0, 100) : "";
 
   try {
+    const { data: co } = await a.admin.from("companies").select("name").eq("id", body.companyId).single();
     const { data: imported } = await a.admin.from("documents").select("mf_box_file_id").eq("company_id", body.companyId).not("mf_box_file_id", "is", null);
     const done = new Set((imported ?? []).map((d) => d.mf_box_file_id as string));
     const items: { id: string; name: string; size: number; date: string | null; dateKey: string | null; imported: boolean }[] = [];
@@ -44,6 +47,8 @@ export async function POST(req: Request) {
         const name = String(f.file_name ?? "");
         if (!/^[0-9a-f-]{36}$/i.test(id) || !name || f.is_trashed === true) continue;
         if (!isPdfOrImage(name, f.content_type ?? f.mime_type)) continue;
+        if (body.docType !== "receipt" && screenBox(f, [co?.name ?? ""], folderPathOf(f) ?? "").kind !==
+          (body.docType === "payment" ? "payment" : "invoice")) continue;
         const d = pickDate(f);
         if ((from || to) && d) { if (from && d.value < from) continue; if (to && d.value > to) continue; }
         if (q && !name.toLowerCase().includes(q)) continue;
