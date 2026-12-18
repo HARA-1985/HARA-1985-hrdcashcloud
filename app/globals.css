@@ -166,3 +166,10 @@ pre.fb{margin:0;overflow-x:auto;color:#D6F5E1;font-family:ui-monospace,'SFMono-R
 .lp-bar{flex:1;border-radius:2px 2px 0 0;transform-origin:bottom;animation:lpGrow 1s cubic-bezier(.3,.8,.2,1) both}
 @media (max-width:900px){.lp-hero-grid,.lp-two,.lp-mf{grid-template-columns:1fr}.lp-three{grid-template-columns:1fr}.lp-steps{grid-template-columns:1fr 1fr}.lp-h1{font-size:36px}.lp-h2{font-size:28px}.lp-sec{padding:70px 0}.hide-sm{display:none!important}}
 @media (max-width:600px){.lp-wrap{padding:0 18px}.lp-head .lp-logo-text{display:none}.lp-h1{font-size:32px}.lp-mock-side{display:none}.lp-kpis{grid-template-columns:1fr 1fr}.lp-btn{padding:0 14px}.lp-card{padding:24px}}
+
+/* 予算取込 */
+.import-options { margin: 0; padding: 0; border: 0; min-width: 0; gap: 16px; }
+.import-options .inp { max-width: 100%; }
+.import-grid th, .import-grid td { white-space: nowrap; }
+.import-grid td:first-child, .import-grid th:first-child { position: sticky; left: 0; background: white; z-index: 1; }
+.import-options label:focus-within.btn { outline: 2px solid var(--accent, #2440D8); outline-offset: 3px; }

@@ -5,19 +5,21 @@ import { MfApiError, boxErrorCode, boxRequest, type MfConfig } from "./mf";
 export type BoxFile = Record<string, unknown>;
 
 /** Box一覧をページ順にたどって取得（最大 maxPages ページ） */
-export async function listBoxFiles(cfg: MfConfig, admin: SupabaseClient, companyId: string, maxPages = 30) {
+export async function listBoxFiles(cfg: MfConfig, admin: SupabaseClient, companyId: string, maxPages = 30, startPage = 1) {
   const files: BoxFile[] = [];
-  let page = 1, truncated = false;
+  let page = startPage, truncated = false;
   for (let i = 0; i < maxPages; i++) {
     const res = await boxRequest(cfg, admin, companyId, page === 1 ? "" : `?page=${page}`);
     if (!res.ok) throw new MfApiError(res.status, (await boxErrorCode(res)) || "一覧を取得できませんでした");
     const j = (await res.json()) as { files?: BoxFile[]; pagination?: { next_page?: number | null } };
-    files.push(...(j.files ?? []));
-    const next = j.pagination?.next_page;
+    if (!Array.isArray(j.files)) throw new Error("Boxの一覧形式が変わりました。管理者にお知らせください");
+    files.push(...j.files);
+    const next = Number(j.pagination?.next_page);
+    if (j.pagination?.next_page != null && (!Number.isSafeInteger(next) || next <= page)) throw new Error("Boxの次ページが不正です");
     if (!next || next <= page) { truncated = false; break; }
     page = next; truncated = true;
   }
-  return { files, truncated };
+  return { files, truncated, nextPage: truncated ? page : null };
 }
 
 const norm = (s: string) => s.normalize("NFKC").replace(/\s+/g, "").replace(/[\\／]/g, "/").replace(/^\/+|\/+$/g, "");

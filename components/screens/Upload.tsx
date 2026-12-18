@@ -1,4 +1,5 @@
 "use client";
+import { awaitingPayment } from "@/lib/pending";
 import { useMemo, useRef, useState } from "react";
 import type { Ctx } from "../ctx";
 import { sb } from "@/lib/supabase";
@@ -13,8 +14,8 @@ interface Draft {
   payee: string; item: string; amount: string; due: string; kind: Kind; account: string; bank: string;
   saving?: boolean; saved?: boolean; method?: Ex["method"]; note?: string; reading?: boolean;
 }
-interface Ex { payee?: string; amount?: number; due?: string; issue?: string; regNo?: string; invoiceNo?: string; method: "box" | "text" | "ai" | "none"; note?: string }
-const METHOD_LABEL: Record<Ex["method"], string> = { box: "Boxの取引情報", text: "PDFから読み取り", ai: "AIで読み取り", none: "読み取りできず" };
+interface Ex { payee?: string; amount?: number; due?: string; issue?: string; regNo?: string; invoiceNo?: string; method: "filename" | "box" | "text" | "ai" | "none"; note?: string }
+const METHOD_LABEL: Record<Ex["method"], string> = { filename: "ファイル名から推定", box: "Boxの取引情報", text: "PDFから読み取り", ai: "AIで読み取り", none: "読み取りできず" };
 
 async function authedPost(path: string, payload: unknown) {
   const { data } = await sb().auth.getSession();
@@ -36,7 +37,9 @@ function guessPayee(name: string) {
 
 export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "expense" }) {
   const [over, setOver] = useState(false);
-  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [edited, setEdited] = useState<Draft[]>([]);
+  const confirmation = useRef<HTMLElement>(null);
+  const saving = useRef(new Set<string>());
   const [uploading, setUploading] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const isExp = mode === "expense";
@@ -57,6 +60,16 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
     payee: isExp ? (ctx.me?.display_name ?? "") : guessPayee(file), item: isExp ? "立替経費精算" : "",
     amount: "", due: endOfMonth(), kind: "spot", account: isExp ? "未払金" : "買掛金", bank: ctx.banks[0]?.id ?? "",
   }, ex);
+  const pendingDocs = ctx.docs.filter((d) => d.company_id === ctx.company.id && awaitingPayment(d) && d.doc_type === (isExp ? "receipt" : "invoice"));
+  const current = new Set(edited.map((d) => d.docId));
+  const drafts = [...edited, ...pendingDocs.filter((d) => !current.has(d.id)).map((d) =>
+    newDraft(d.id, d.file_name, (d.ocr as Ex | null) ?? undefined))];
+  function setDrafts(change: (ds: Draft[]) => Draft[]) {
+    setEdited((prev) => {
+      const ids = new Set(prev.map((d) => d.docId));
+      return change([...prev, ...drafts.filter((d) => !ids.has(d.docId))]);
+    });
+  }
   const addDrafts = (ds: Draft[]) => setDrafts((cur) => [...ds.filter((d) => !cur.some((c) => c.key === d.key)), ...cur]);
 
   async function handle(files: File[], boxFileId?: string): Promise<number> {
@@ -99,26 +112,41 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
   async function save(d: Draft) {
     const amount = Number(d.amount.replace(/[^\d]/g, ""));
     if (!d.payee.trim() || !amount || !d.due) { ctx.toast("支払先・金額・支払日を入力してください", true); return; }
+    if (saving.current.has(d.docId) || d.saved || !ctx.canWrite) return;
+    saving.current.add(d.docId);
     setDrafts((ds) => ds.map((x) => (x.key === d.key ? { ...x, saving: true } : x)));
     const payee = ctx.payees.find((p) => p.name === d.payee.trim());
     const { error } = await sb().from("payments").insert({
-      company_id: ctx.company.id, due_date: d.due, payee_id: payee?.id ?? null, payee_name: d.payee.trim(), item: d.item.trim() || null,
+      // 同一書類を別タブや通信再試行から登録しても、同じ主キーになる。
+      id: d.docId, company_id: ctx.company.id, due_date: d.due, payee_id: payee?.id ?? null, payee_name: d.payee.trim(), item: d.item.trim() || null,
       amount, kind: d.kind, source: isExp ? "expense" : "invoice", bank_account_id: d.bank || null, account_title: d.account, document_id: d.docId,
     });
     if (!error) {
       const due = parseDate(d.due);
-      await sb().from("documents").update({ folder_month: toISO(new Date(due.getFullYear(), due.getMonth(), 1)), account_title: d.account }).eq("id", d.docId);
+      const { error: folderError } = await sb().from("documents").update({ folder_month: toISO(new Date(due.getFullYear(), due.getMonth(), 1)), account_title: d.account }).eq("id", d.docId).eq("company_id", ctx.company.id);
+      ctx.toast(folderError ? "登録済みです。書類は未仕分けにあります" : "支払予定に登録しました", !!folderError);
     }
+    saving.current.delete(d.docId);
     setDrafts((ds) => ds.map((x) => (x.key === d.key ? { ...x, saving: false, saved: !error } : x)));
-    if (error) ctx.toast(error.message, true); else { ctx.toast("支払予定を作成しました"); ctx.reload(); }
+    if (error?.code === "23505") setDrafts((ds) => ds.filter((x) => x.key !== d.key));
+    if (error) ctx.toast(error.code === "23505" ? "登録済みです。支払予定をご確認ください" : error.message, true);
+    if (!error || error.code === "23505") ctx.reload();
   }
 
   const upd = (key: string, patch: Partial<Draft>) => setDrafts((ds) => ds.map((x) => (x.key === key ? { ...x, ...patch } : x)));
 
   return (
     <div className="stack" style={{ gap: 16 }}>
+    {ctx.canWrite && drafts.length > 0 && (
+      <section className="card pad row wrap" style={{ gap: 12 }} aria-live="polite">
+        <strong>支払予定の登録待ち {drafts.filter((d) => !d.saved).length}件</strong>
+        <button className="btn btn-primary" onClick={() => confirmation.current?.scrollIntoView({ block: "start" })}>内容を確認する</button>
+        <button className="btn" onClick={() => ctx.go("folders")}>書類フォルダ</button>
+        <button className="btn" onClick={() => ctx.go("schedule")}>支払予定</button>
+      </section>
+    )}
     {ctx.mf?.status === "connected" && ctx.canWrite && (
-      <BoxImport ctx={ctx} docType={isExp ? "receipt" : "invoice"} onImported={(list) => { addDrafts(list.map((x) => newDraft(x.docId, x.fileName, x.extracted))); ctx.reload(); }}
+      <BoxImport ctx={ctx} docType={isExp ? "receipt" : "invoice"} onImported={(list) => { addDrafts(list.map((x) => newDraft(x.docId, x.fileName, x.extracted))); }}
         onManual={(file, boxId) => handle([file], boxId)} />
     )}
     {!isExp && ctx.canWrite && <BoxListImport ctx={ctx} />}
@@ -144,9 +172,9 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
         {uploading > 0 && <span className="chip st-wait">アップロード中 {uploading}件…</span>}
       </label>
 
-      <section className="card pad stack" style={{ gap: 14, minHeight: 340 }}>
+      <section ref={confirmation} className="card pad stack" style={{ gap: 14, minHeight: 340, scrollMarginTop: 90 }}>
         <div className="row" style={{ justifyContent: "space-between" }}>
-          <h2 className="h2">内容の確認</h2>
+          <h2 className="h2">内容の確認・支払予定への登録</h2>
         </div>
         {drafts.length === 0 && <div className="empty">ファイルを置くと、ここに表示されます</div>}
         {(() => {
@@ -159,7 +187,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
           ) : null;
         })()}
         <datalist id="payees">{ctx.payees.map((p) => <option key={p.id} value={p.name} />)}</datalist>
-        {drafts.map((d) => (
+        {ctx.canWrite && drafts.map((d) => (
           <div key={d.key} className="stack" style={{ gap: 10, padding: 14, borderRadius: 12, background: d.saved ? "#F1F8F4" : "#F7F6F3", border: "1px solid #E4E2DC" }}>
             <div className="row" style={{ gap: 10 }}>
               <button type="button" className="btn btn-sm" onClick={() => ctx.openDoc(d.docId)}><Icon name="doc" size={14} />表示</button>
@@ -170,6 +198,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
             </div>
             {!d.saved && (
               <>
+                {d.note && <span className="muted" style={{ fontSize: 12 }}>{d.note}</span>}
                 <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
                   <label className="field" style={{ gridColumn: "span 2" }}><span>{isExp ? "立替した人" : "支払先"}</span><input className="inp" list="payees" value={d.payee} onChange={(e) => upd(d.key, { payee: e.target.value })} /></label>
                   <label className="field"><span>金額（税込）</span><input className="inp num" inputMode="numeric" value={d.amount} onChange={(e) => upd(d.key, { amount: e.target.value })} placeholder="0" /></label>
@@ -200,7 +229,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
 
 /* ---------- クラウドBoxから取り込む（フォルダをクリックで選ぶ） ---------- */
 interface BoxItem { id: string; name: string; size: number; date: string | null; folder: string; imported: boolean; blocked?: boolean; payee?: string | null; amount?: number | null }
-type ImportResult = { fileId: string; ok: boolean; docId?: string; fileName?: string; message?: string; internal?: boolean; extracted?: Ex };
+type ImportResult = { fileId: string; ok: boolean; docId?: string; fileName?: string; message?: string; internal?: boolean; exists?: boolean; extracted?: Ex };
 
 const LAST_FOLDER_KEY = "hrd.boxFolder.v2";
 const store = {
@@ -212,8 +241,8 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
   const [open, setOpen] = useState(false);
   const [all, setAll] = useState<BoxItem[] | null>(null);
   const [folderSupported, setFolderSupported] = useState(true);
-  const [fields, setFields] = useState<string[]>([]);
-  const [truncated, setTruncated] = useState(false);
+  const [nextPage, setNextPage] = useState<number | null>(null);
+  const [report, setReport] = useState("");
   const [cur, setCur] = useState<string>("");
   const [withSub, setWithSub] = useState(false);
   const [q, setQ] = useState("");
@@ -222,23 +251,30 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
   const [progress, setProgress] = useState("");
   const lastFolder = store.get(`${LAST_FOLDER_KEY}:${ctx.company.id}`);
 
-  async function call(path: string, payload: unknown) { return authedPost(path, payload); }
+  async function call(path: string, payload: unknown) {
+    try { return await authedPost(path, payload); }
+    catch { return { ok: false, j: { error: "通信が途切れました。最新に更新して取込状況を確認してください" } }; }
+  }
 
-  async function load(goTo?: string) {
-    setBusy(true); setPicked(new Set());
-    const { ok, j } = await call("/api/mf/box/folder", { companyId: ctx.company.id });
+  async function load(page = 1) {
+    setBusy(true); setReport("");
+    const { ok, j } = await call("/api/mf/box/folder", { companyId: ctx.company.id, page });
     setBusy(false);
-    if (!ok) { ctx.toast(j.error ?? "クラウドBoxを読み込めませんでした", true); return; }
-    const items = (j.items ?? []) as BoxItem[];
-    setAll(items); setFolderSupported(!!j.folderSupported); setFields(j.fields ?? []); setTruncated(!!j.truncated);
-    const target = goTo ?? lastFolder ?? "";
-    const exists = target && items.some((it) => it.folder === target || it.folder.startsWith(target + "/"));
-    setCur(exists ? target : "");
+    if (!ok || !Array.isArray(j.items)) { setReport(j.error ?? "クラウドBoxの取得に失敗しました"); return; }
+    const items = (j.items as BoxItem[]);
+    const combined = [...new Map([...(page > 1 ? all ?? [] : []), ...items].map((it) => [it.id, it])).values()];
+    setAll(combined); setFolderSupported(combined.some((it) => it.folder)); setNextPage(j.nextPage ?? null);
+    if (page === 1) {
+      setPicked(new Set());
+      const target = cur || lastFolder || "";
+      setCur(target && combined.some((it) => it.folder === target || it.folder.startsWith(target + "/")) ? target : "");
+      ctx.reload();
+    }
   }
   function openPanel() {
     const next = !open;
     setOpen(next);
-    if (next && !all) load();
+    if (next && !all && !busy) load();
   }
   function goFolder(path: string) {
     setCur(path); setPicked(new Set()); setQ("");
@@ -276,34 +312,45 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
     }).sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || a.name.localeCompare(b.name, "ja"));
   }, [all, cur, withSub, q, folderSupported]);
 
-  const pending = files.filter((f) => !f.imported && !f.blocked);
+  const pending = files.filter((f) => !f.imported);
   const crumbs = cur ? cur.split("/") : [];
 
-  async function importIds(ids: string[]) {
+  async function check(id: string) {
+    setBusy(true); setReport("原本の取得と保管先を確認しています…");
+    const { j } = await call("/api/mf/box/import", { companyId: ctx.company.id, fileIds: [id], docType, checkOnly: true });
+    setReport(j.results?.[0]?.internal ? "原本はBoxの取得制限があります。「原本リンクで登録」を利用してください。保存はしていません。" :
+      j.results?.[0]?.message ?? j.error ?? "確認できませんでした");
+    setBusy(false);
+  }
+  async function importIds(ids: string[], linkOnly = false) {
     if (!ids.length) return;
-    setBusy(true);
+    if (ids.length > 10 && !window.confirm(`${ids.length}件の${linkOnly ? "原本リンク" : "書類"}を取り込みます。支払予定は確認後に登録します。続けますか？`)) return;
+    setBusy(true); setReport("");
     let okN = 0, blockedN = 0, ngN = 0; let firstErr = "";
-    for (let i = 0; i < ids.length; i += 10) {
-      const batch = ids.slice(i, i + 10);
+    for (let i = 0; i < ids.length; i += 3) {
+      const batch = ids.slice(i, i + 3);
       setProgress(`取り込み中… ${Math.min(i + batch.length, ids.length)} / ${ids.length}件`);
-      const { ok, j } = await call("/api/mf/box/import", { companyId: ctx.company.id, fileIds: batch, docType });
+      const { ok, j } = await call("/api/mf/box/import", { companyId: ctx.company.id, fileIds: batch, docType, linkOnly });
       if (!ok) { firstErr = j.error ?? "取り込めませんでした"; ngN += ids.length - i; break; }
       const res = (j.results ?? []) as ImportResult[];
       const good = res.filter((r) => r.ok && r.docId).map((r) => ({ docId: r.docId!, fileName: r.fileName ?? "", extracted: r.extracted }));
       if (good.length) onImported(good);
-      const goodIds = new Set(res.filter((r) => r.ok).map((r) => r.fileId));
+      const goodIds = new Set(res.filter((r) => r.ok || r.exists).map((r) => r.fileId));
       const blockedIds = new Set(res.filter((r) => r.internal).map((r) => r.fileId));
-      okN += goodIds.size; blockedN += blockedIds.size;
+      okN += good.length; blockedN += blockedIds.size;
       const other = res.filter((r) => !r.ok && !r.internal);
       ngN += other.length; if (!firstErr && other[0]) firstErr = other[0].message ?? "";
       setAll((curAll) => curAll?.map((it) => (goodIds.has(it.id) ? { ...it, imported: true } : blockedIds.has(it.id) ? { ...it, blocked: true } : it)) ?? null);
-      setPicked((p) => { const n = new Set(p); batch.forEach((b) => n.delete(b)); return n; });
+      setPicked((p) => { const n = new Set(p); goodIds.forEach((b) => n.delete(b)); return n; });
+      if (res.length !== batch.length) { ngN += ids.length - i - res.length; firstErr ||= "中断しました。最新に更新してください"; break; }
     }
     setBusy(false); setProgress("");
-    const parts = [`${okN}件取り込みました`];
-    if (blockedN) parts.push(`${blockedN}件はAPIで取り出せないため、行の「Boxで開く」「ファイルを置く」で取り込んでください`);
-    if (ngN) parts.push(`${ngN}件できませんでした：${firstErr}`);
-    ctx.toast(parts.join("。"), blockedN + ngN > 0);
+    const parts = [`${linkOnly ? "原本リンク" : "書類"}を${okN}件保存しました`];
+    if (okN) parts.push("書類フォルダの「未仕分け」にあります。「内容を確認する」から支払予定に登録してください");
+    if (blockedN) parts.push(`${blockedN}件は原本の取得制限があります。「原本リンクで登録」または行ごとのファイル選択をご利用ください`);
+    if (ngN) parts.push(`${ngN}件未処理　${firstErr}`);
+    setReport(parts.join("。"));
+    ctx.reload();
   }
 
   const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
@@ -317,18 +364,21 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
           <h2 className="h2">マネーフォワード クラウドBoxから取り込む</h2>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          {open && all && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => load(cur)}>最新に更新</button>}
-          <button type="button" className="btn btn-sm" onClick={openPanel} aria-expanded={open}>{open ? "閉じる" : "Boxのフォルダを開く"}</button>
+          {open && all && <button type="button" className="btn btn-sm" disabled={busy} onClick={() => load()}>最新に更新</button>}
+          <button type="button" className="btn btn-sm" onClick={openPanel} aria-expanded={open}>{open ? "閉じる" : "Boxの書類を表示"}</button>
         </div>
       </div>
 
-      {open && !all && <div className="skeleton" style={{ height: 120 }} aria-label="読み込み中" />}
+      {open && report && <div role="status" style={{ padding: 12, background: "#F2F4FE", borderRadius: 10, fontSize: 14 }}>{report}
+        {!all && !busy && <button className="btn btn-sm" onClick={() => load()}>再試行</button>}
+      </div>}
+      {open && !all && busy && <div className="skeleton" style={{ height: 120 }} aria-label="読み込み中" />}
 
       {open && all && (
         <>
           {!folderSupported && (
             <div className="stack" style={{ gap: 8, padding: 12, borderRadius: 10, background: "#FFF8F3", border: "1px solid #F0C9AE", fontSize: 13, lineHeight: 1.7 }}>
-              <span>新しい順に表示しています</span>
+              <span>Boxからフォルダ情報が届いていないため、取得した書類をまとめて表示しています。</span>
             </div>
           )}
 
@@ -368,9 +418,9 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
           {/* ファイル一覧 */}
           <div className="row wrap" style={{ gap: 10, alignItems: "center" }}>
             <label htmlFor="boxq" className="sr">ファイル名・取引先で絞り込み</label>
-            <input id="boxq" className="inp" style={{ flex: "1 1 220px", height: 38 }} placeholder="ファイル名・取引先で絞り込み" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input id="boxq" className="inp" style={{ flex: "1 1 220px", height: 38 }} placeholder="ファイル名・取引先で絞り込み" value={q} onChange={(e) => { setQ(e.target.value); setPicked(new Set()); }} />
             {folderSupported && subfolders.length > 0 && (
-              <label className="row" style={{ gap: 6, fontSize: 13 }}><input type="checkbox" checked={withSub} onChange={(e) => setWithSub(e.target.checked)} style={{ width: 18, height: 18, accentColor: "#2440D8" }} />下のフォルダの書類も表示</label>
+              <label className="row" style={{ gap: 6, fontSize: 13 }}><input type="checkbox" checked={withSub} onChange={(e) => { setWithSub(e.target.checked); setPicked(new Set()); }} style={{ width: 18, height: 18, accentColor: "#2440D8" }} />下のフォルダの書類も表示</label>
             )}
           </div>
 
@@ -381,13 +431,13 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
               <div className="scroll-x" style={{ maxHeight: 380, overflowY: "auto", border: "1px solid #EFEDE8", borderRadius: 12 }}>
                 <table className="tbl">
                   <thead><tr>
-                    <th><input type="checkbox" aria-label="未取込をすべて選択" checked={pending.length > 0 && pending.every((p) => picked.has(p.id))} onChange={(e) => setPicked(e.target.checked ? new Set(pending.map((p) => p.id)) : new Set())} style={{ width: 18, height: 18, accentColor: "#2440D8" }} /></th>
+                    <th><input disabled={busy} type="checkbox" aria-label="未取込をすべて選択" checked={pending.length > 0 && pending.every((p) => picked.has(p.id))} onChange={(e) => setPicked(e.target.checked ? new Set(pending.map((p) => p.id)) : new Set())} style={{ width: 18, height: 18, accentColor: "#2440D8" }} /></th>
                     <th>ファイル</th><th>日付</th><th className="r">サイズ</th><th />
                   </tr></thead>
                   <tbody>
                     {files.map((it) => (
                       <tr key={it.id}>
-                        <td>{!it.imported && !it.blocked && <input type="checkbox" aria-label={`${it.name}を選択`} checked={picked.has(it.id)} onChange={() => toggle(it.id)} style={{ width: 18, height: 18, accentColor: "#2440D8" }} />}</td>
+                        <td>{!it.imported && <input disabled={busy} type="checkbox" aria-label={`${it.name}を選択`} checked={picked.has(it.id)} onChange={() => toggle(it.id)} style={{ width: 18, height: 18, accentColor: "#2440D8" }} />}</td>
                         <td style={{ wordBreak: "break-all" }}>
                           <div style={{ fontWeight: 600 }}>{it.name}</div>
                           {(it.payee || it.amount || (withSub && it.folder !== cur)) && (
@@ -407,6 +457,7 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
                                   const f = e.target.files?.[0]; e.target.value = "";
                                   if (!f) return;
                                   if (!(await onManual(f, it.id))) return;
+                                  setPicked((p) => { const n = new Set(p); n.delete(it.id); return n; });
                                   setAll((c) => c?.map((x) => (x.id === it.id ? { ...x, imported: true } : x)) ?? null);
                                 }} />
                               </label>
@@ -420,16 +471,14 @@ function BoxImport({ ctx, docType, onImported, onManual }: { ctx: Ctx; docType: 
               </div>
               <div className="row wrap" style={{ gap: 10 }}>
                 <span className="muted" style={{ fontSize: 13 }}>{files.length}件中 未取込 {pending.length}件 ・ 選択 {picked.size}件</span>
-                {pending.length > 0 && picked.size === 0 && (
-                  <button type="button" className="btn btn-primary" disabled={busy} onClick={() => importIds(pending.map((p) => p.id))}>{busy ? "取り込み中…" : `未取込の${pending.length}件をすべて取り込む`}</button>
-                )}
-                {picked.size > 0 && (
-                  <button type="button" className="btn btn-primary" disabled={busy} onClick={() => importIds([...picked])}>{busy ? "取り込み中…" : `選んだ${picked.size}件を取り込む`}</button>
-                )}
+                {picked.size === 1 && <button className="btn" disabled={busy} onClick={() => check([...picked][0])}>取得テスト（保存なし）</button>}
+                <button className="btn btn-primary" disabled={busy || !picked.size} onClick={() => importIds([...picked])}>選択した書類を取り込む</button>
+                <button className="btn" disabled={busy || !picked.size} onClick={() => importIds([...picked], true)}>原本リンクで登録</button>
               </div>
-              {truncated && <p className="muted" style={{ fontSize: 12, margin: 0 }}>新しい順に一部を表示しています</p>}
+              <p className="muted" style={{ fontSize: 13 }}>原本リンクはBoxのファイル名とリンクを保存します。どちらも支払予定への登録には内容確認が必要です。</p>
             </>
           )}
+          {nextPage && <button className="btn" disabled={busy} onClick={() => load(nextPage)}>続きの書類を読み込む（現在 {all.length}件を取得）</button>}
           {progress && <span className="chip st-wait" style={{ alignSelf: "flex-start", height: "auto", padding: "6px 10px" }}>{progress}</span>}
         </>
       )}

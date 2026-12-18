@@ -1,4 +1,5 @@
 "use client";
+import { awaitingPayment } from "@/lib/pending";
 import { useMemo, useState } from "react";
 import type { Ctx } from "../ctx";
 import { sameMonth, sum, yen } from "@/lib/format";
@@ -8,7 +9,7 @@ import { sb } from "@/lib/supabase";
 
 type KindF = "all" | "fixed" | "spot";
 type MonthF = "all" | "this" | "next";
-type StatusF = "open" | "pending" | "approved" | "paid";
+type StatusF = "all" | "open" | "pending" | "approved" | "paid";
 
 export default function Schedule({ ctx }: { ctx: Ctx }) {
   const [kind, setKind] = useState<KindF>("all");
@@ -24,7 +25,7 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
     return viewPayments(ctx.payments, ctx.banks).filter((p) =>
       (kind === "all" || p.kind === kind) &&
       (month === "all" || (month === "this" ? sameMonth(p.d, now) : sameMonth(p.d, next))) &&
-      (st === "open" ? p.status !== "paid" : p.status === st) &&
+      (st === "all" || (st === "open" ? p.status !== "paid" : p.status === st)) &&
       (!q || (p.payee_name + " " + (p.item ?? "") + " " + p.amount).toLowerCase().includes(q)));
   }, [ctx.payments, ctx.banks, ctx.q, kind, month, st]);
 
@@ -59,6 +60,7 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
   }
 
   const toggle = (id: string) => setPicked((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const waiting = ctx.docs.filter(awaitingPayment);
   const pendingPicked = rows.filter((p) => picked.has(p.id) && p.status === "pending").map((p) => p.id);
 
   const Pills = <T extends string>({ opts, val, set }: { opts: [T, string][]; val: T; set: (v: T) => void }) => (
@@ -72,10 +74,20 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
         <span className="sep" />
         <Pills opts={[["all", "全期間"], ["this", "今月"], ["next", "翌月"]]} val={month} set={setMonth} />
         <span className="sep" />
-        <Pills opts={[["open", "未払い"], ["pending", "承認待ち"], ["approved", "承認済"], ["paid", "支払済"]]} val={st} set={setSt} />
+        <Pills opts={[["all", "全状態"], ["open", "未払い"], ["pending", "承認待ち"], ["approved", "承認済"], ["paid", "支払済"]]} val={st} set={setSt} />
         <span className="grow" />
         <span className="muted" style={{ fontSize: 13 }}>表示中 <strong className="num" style={{ color: "#17191E" }}>{rows.length}件 ／ {yen(sum(rows, (p) => p.amount))}</strong></span>
       </div>
+
+      {ctx.canWrite && waiting.length > 0 && <section className="card pad row wrap" style={{ gap: 10 }}>
+        <strong>Boxから取り込み済み・支払予定の登録待ち</strong>
+        {(["invoice", "receipt"] as const).map((type) => {
+          const count = waiting.filter((d) => d.doc_type === type).length;
+          return count > 0 && <button key={type} className="btn btn-sm" onClick={() => ctx.go(type === "invoice" ? "invoice" : "expense")}>
+            {type === "invoice" ? "請求書" : "立替経費"} {count}件を確認
+          </button>;
+        })}
+      </section>}
 
       {mfOn && mfTargets.length > 0 && (st === "paid" || st === "open") && (
         <div className="card row wrap" style={{ padding: "12px 16px", gap: 12 }}>

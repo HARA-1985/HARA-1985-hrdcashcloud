@@ -7,7 +7,7 @@ import "server-only";
  */
 export interface Extracted {
   payee?: string; amount?: number; due?: string; issue?: string; regNo?: string; invoiceNo?: string;
-  method: "box" | "text" | "ai" | "none"; note?: string;
+  method: "box" | "filename" | "text" | "ai" | "none"; note?: string;
 }
 
 const z2 = (n: number) => String(n).padStart(2, "0");
