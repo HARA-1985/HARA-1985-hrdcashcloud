@@ -5,7 +5,7 @@ import { POST as postings } from "../app/api/mf/postings/route";
 import { screenName,eligible,screenText } from "../lib/billing-document";
 import { awaitingPayment } from "../lib/pending";
 import { incomeDraft, incomePlan, issuedFile, issuedText, cleanIncome, receivable } from "../lib/receivables";
-import { clues, categories, ledger, ledgerGroups, mfReference, suggest, cleanPosting } from "../lib/posting";
+import { billFileFields, clues, categories, ledger, ledgerGroups, mfReference, suggest, cleanPosting } from "../lib/posting";
 import type { Doc, Payment } from "../lib/types";
 
 const own="株式会社架空事務所", name="顧客商事株式会社御中_請求書_20261130（110,000円）.pdf";
@@ -52,6 +52,22 @@ test("残高の二重計上を抑え、翌月以降・取消・基準日以前�
   assert.equal(incomePlan([],"2026-12-01","2027-01-31",12000).residual,12000);
   assert.equal(awaitingPayment(docs[0],own),false);
   assert.equal(receivable({...docs[0],payments:[{id:"p"}]}),null);
+});
+test("原本取得制限のある受取請求書から宛名・請求日・金額を補い、複数の金額や振込日は除く",()=>{
+  const file=billFileFields("テスト株式会社請求書 20261130（110,000円）.pdf");
+  assert.deepEqual(file,{amount:110000,payee:"テスト株式会社",issue:"2026-11-30"});
+  assert.equal(billFileFields("テスト請求書（20261130）.pdf").amount,undefined);
+  assert.equal(billFileFields("テスト請求書（55000円+2200円）.pdf").amount,undefined);
+  assert.equal(billFileFields("テスト請求書（55000円）（2200円）.pdf").amount,undefined);
+  assert.equal(billFileFields("テスト請求書支払日20261130.pdf").issue,"");
+});
+test("同一取引先で複数の科目があるときは合致する金額を使い、日付と金額だけなら要確認",()=>{
+  const ref=mfReference([],["通信費","広告宣伝費"].map((account_name,i)=>({transaction_date:"2026-11-30",
+    branches:[{debitor:{account_name,value:i?22000:11000},creditor:{partner_name:"テスト会社"}}]})),[]);
+  assert.equal(suggest(ref,"テスト会社",null,[]).account,"");
+  assert.equal(suggest(ref,"テスト会社",null,[],false,{amount:22000}).account,"広告宣伝費");
+  assert.match(suggest(ref,"",null,[],false,{amount:11000,issue:"2026-11-30"}).reason,/要確認/);
+  assert.equal(suggest(ref,"別会社",null,[],false,{amount:11000,issue:"2026-11-30"}).account,"");
 });
 const journal={branches:[{debitor:{account_id:"a",partner_name:"（株）架空通信"},creditor:{account_name:"買掛金"},remark:"テスト摘要"}],voucher_file_ids:[fid]};
 const accounts=[{id:"a",name:"通信費"},{id:"b",name:"広告宣伝費"},{id:"c",name:"売上高"}];

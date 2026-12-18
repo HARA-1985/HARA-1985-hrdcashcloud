@@ -27,12 +27,17 @@ async function read(admin:SupabaseClient,cid:string) {
     } catch { /* 推移表にある勘定科目で照合する */ }
     try {
       // 古い年度からの先頭ページに偏らないよう、直近の月から参照する。
-      for (let i=0;i<3;i++) {
+      const ids=new Set<string>();
+      for (let i=0;i<6;i++) {
         let page=1;
-        for (let j=0;j<2;j++) {
+        for (let j=0;j<3;j++) {
           const raw=await get("/journals?start_date="+day(30*i+29)+"&end_date="+day(30*i)+"&per_page=100&page="+page);
-          journals.push(...pickArray(raw,["journals","data"]));
-          const next=Number(raw.pagination?.next_page);
+          const rows=pickArray(raw,["journals","data"]);
+          const fresh=rows.filter(r=>!r.id || !ids.has(String(r.id)));
+          if (!fresh.length) break;
+          journals.push(...fresh);
+          fresh.forEach(r=>{if (r.id) ids.add(String(r.id));});
+          const next=raw.pagination && "next_page" in raw.pagination ? Number(raw.pagination.next_page) : rows.length>=100 ? page+1 : 0;
           if (!Number.isSafeInteger(next) || next<=page) break;
           page=next;
         }

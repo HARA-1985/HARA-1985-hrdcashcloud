@@ -58,7 +58,22 @@ export function posting(doc?:Doc):Posting | null {
   const p = (doc?.ocr as {posting?:Posting} | null)?.posting;
   return p && cleanPosting(p) ? p : null;
 }
-type History = {account:string; partner:string; remark:string; files:string[]; sale:boolean};
+// 取引日や連番を金額と誤認しないよう、円表記または明確な括弧内金額だけを使用。
+export function billFileFields(file:string) {
+  const base=file.normalize("NFKC").replace(/\.[a-z0-9]+$/i,"").replace(/^[_\s]*(?:【[^】]*】)?[_\s]*/,"");
+  const date=base.match(/(?:^|\D)(20\d\d)[年./-]?(0[1-9]|1[0-2])[月./-]?([0-3]\d)(?!\d)/);
+  const d=date ? date.slice(1).join("-") : "";
+  const issue=validDate(d) && !/(?:支払|入金|振込|振替)(?:予定日|期日|期限|日)?[:_\s]*20\d\d/.test(base) ? d : "";
+  const amounts=[...base.matchAll(/(?:\(\s*¥?([\d,]+)\s*(円?)\s*\)|¥([\d,]+)|([\d,]+)円)/g)];
+  const a=amounts[0];
+  const digits=(a?.[1]||a?.[3]||a?.[4]||"").replace(/,/g,"");
+  const ambiguous=a?.[1] && !a[2] && !a[0].includes("¥") && (digits.length<3 || /^20\d{2}(?:\d\d){0,2}$/.test(digits));
+  const amount=amounts.length===1 && !ambiguous && !/[+＋]|[-△▲]\s*\d+円/.test(base) ? Number(digits)||undefined : undefined;
+  const party=base.replace(/^(?:\d{4}年\d{1,2}月(?:分)?|[\d./-]{6,})?[_\s-]*/,"").replace(/(?:御?請求書|ご請求|_?20\d{6}|\([\d,]+円?\)).*$/i,"").replace(/[_\s-]+$/,"").trim();
+  const payee=party && !/御中|様|振込|振替|支払通知|^請求|^invoice|^[\d_ -]+$/i.test(party) ? party : "";
+  return {issue,amount,payee};
+}
+type History = {date:string;amount:number;account:string; partner:string; remark:string; files:string[]; sale:boolean};
 export type Reference = {accounts:string[]; history:History[]};
 type Raw = Record<string,unknown>;
 const str = (v:unknown) => typeof v==="string" ? v.trim() : "";
@@ -78,13 +93,16 @@ export function mfReference(accounts:Raw[], journals:Raw[], reportNames:string[]
         if (sale ? !/売上|営業収益|役務収益/.test(account) : /売上(?!原価)|受取利息|収益|収入/.test(account)) continue;
         if (active.size && !active.has(account)) continue;
         const files = [j.voucher_file_ids,branch.voucher_file_ids].flatMap(v=>Array.isArray(v) ? v.map(String) : []);
-        history.push({account,files,sale,partner:key(str(side.partner_name || side.trade_partner_name || side.partner?.name || branch.partner_name)),remark:key(str(branch.remark || j.remark || j.description))});
+        const other=sale ? branch.debitor : branch.creditor;
+        const counterparty=side.partner_name || side.trade_partner_name || side.partner?.name || branch.partner_name || other?.partner_name || other?.trade_partner_name;
+        history.push({account,files,sale,partner:key(str(counterparty)),remark:key([branch.remark,j.remark,j.description,side.sub_account_name,other?.sub_account_name].map(str).join(" ")),
+          date:str(j.transaction_date).slice(0,10),amount:Number(side.value??side.amount)});
       }
     }
   }
   return {accounts:[...active],history};
 }
-export function suggest(ref:Reference, party:string, boxId:string|null, hints:string[], sale=false):Suggestion {
+export function suggest(ref:Reference, party:string, boxId:string|null, hints:string[], sale=false, match?:{amount?:number;issue?:string}):Suggestion {
   const make = (account:string,reason:string) => ({account,reason,...(sale ? {pl:"sales",cf:""} : categories(account))});
   const n = key(party);
   const rows = ref.history.filter(r=>r.sale===sale);
@@ -94,6 +112,16 @@ export function suggest(ref:Reference, party:string, boxId:string|null, hints:st
   if (exact.length>1) return make("","MFの仕訳に複数科目あり。要確認");
   const candidates = [...new Set(hints.flatMap(h=>rules.find(([,a])=>a[0]===h)?.[1] ?? [h]))];
   const history = rows.filter(r=>n.length>=2 && (r.partner ? r.partner===n : n.length>=3 && r.remark.includes(n)));
+  if (match?.amount && match.amount>0) {
+    const amounts=history.filter(r=>r.amount===match.amount);
+    if (amounts.length && new Set(amounts.map(r=>r.account)).size===1)
+      return make(amounts[0].account,"MF会計で取引先・金額が一致");
+    if (!history.length && validDate(match.issue)) {
+      const pairs=rows.filter(r=>r.date===match.issue && r.amount===match.amount && (!r.partner || !n || r.partner===n));
+      if (pairs.length===1 && (!hints.length || candidates.includes(pairs[0].account)))
+        return make(pairs[0].account,"MF会計で日付・金額が一致。取引先を要確認");
+    }
+  }
   const counts = new Map<string,number>();
   for (const x of history) counts.set(x.account,(counts.get(x.account)??0)+1);
   const best = [...counts].sort((a,b)=>b[1]-a[1])[0];

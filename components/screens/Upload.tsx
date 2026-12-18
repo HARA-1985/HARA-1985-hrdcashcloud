@@ -1,6 +1,6 @@
 "use client";
 import { AccountOptions, PostingFields, usePostings } from "../PostingFields";
-import { cleanPosting, clues, posting, suggest, type Posting } from "@/lib/posting";
+import { billFileFields, cleanPosting, clues, posting, suggest, type Posting } from "@/lib/posting";
 import { validDate } from "@/lib/receivables";
 import { awaitingPayment, docScreening, unlinkedInvoice } from "@/lib/pending";
 import { confirmedInvoice, eligible, needsOriginal, screenName, type Screening } from "@/lib/billing-document";
@@ -63,11 +63,18 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
       ...(prior ? { kind: prior.kind, account: prior.account_title, bank: prior.bank_account_id ?? d.bank } : {}),
     };
   };
-  const newDraft = (docId: string, file: string, ex?: Ex): Draft => applyEx({
-    key: docId, docId, file, ex, paymentData: !isExp && (ex?.screening ?? screenName(file, [ctx.company.name])).kind === "payment",
+  const newDraft = (docId: string, file: string, ex?: Ex): Draft => {
+    const fromFile=billFileFields(file);
+    const fallback=!isExp && (ex?.screening ?? screenName(file,[ctx.company.name])).kind==="invoice";
+    const merged:Ex|undefined=fallback ? {...ex,method:ex?.method || "filename",
+      payee:ex?.payee || fromFile.payee, amount:ex?.amount || fromFile.amount, issue:ex?.issue || fromFile.issue,
+      note:(!ex?.amount && fromFile.amount) || (!ex?.issue && fromFile.issue) ? "ファイル名から補完しました。計上日・金額・支払日を原本で確認してください" : ex?.note} : ex;
+    return applyEx({
+    key: docId, docId, file, ex:merged, paymentData: !isExp && (ex?.screening ?? screenName(file, [ctx.company.name])).kind === "payment",
     payee: isExp ? (ctx.me?.display_name ?? "") : guessPayee(file), item: isExp ? "立替経費精算" : "",
-    amount: "", due: endOfMonth(), kind: "spot", account: isExp ? "未払金" : "買掛金", bank: ctx.banks[0]?.id ?? "",
-  }, ex);
+    amount: "", due: fallback && !ex?.due ? "" : endOfMonth(), kind: "spot", account: isExp ? "未払金" : "買掛金", bank: ctx.banks[0]?.id ?? "",
+    }, merged);
+  };
   const pendingDocs = ctx.docs.filter((d) => d.company_id === ctx.company.id && awaitingPayment(d, ctx.company.name) && d.doc_type === (isExp ? "receipt" : "invoice"));
   const held = isExp ? [] : ctx.docs.filter(d => d.company_id === ctx.company.id && unlinkedInvoice(d) && !eligible(docScreening(d, ctx.company.name)));
   const current = new Set(edited.map((d) => d.docId));
@@ -301,7 +308,7 @@ export default function Upload({ ctx, mode }: { ctx: Ctx; mode: "invoice" | "exp
         </>}
         {drafts.length === 0 && <div className="empty">ファイルを置くと、ここに表示されます</div>}
         {(() => {
-          const ready = drafts.filter((d) => !d.saved && !d.saving && (isExp || (!!refs.suggestions[d.docId] && cleanPosting(entryFor(d)))) && d.payee.trim() && Number(d.amount.replace(/[^\d]/g, "")) > 0 && d.due);
+          const ready = drafts.filter((d) => !d.saved && !d.saving && (isExp || (!!refs.suggestions[d.docId] && (!!d.entry || !suggestion(d).reason.includes("要確認")) && cleanPosting(entryFor(d)))) && d.payee.trim() && Number(d.amount.replace(/[^\d]/g, "")) > 0 && d.due);
           return ready.length > 1 ? (
             <div className="row wrap" style={{ gap: 10, padding: "10px 12px", borderRadius: 10, background: "#F2F4FE" }}>
               <span style={{ fontSize: 13 }}>登録に必要な項目がそろっている <strong className="num">{ready.length}件</strong></span>

@@ -69,7 +69,7 @@ export async function POST(req:Request) {
       const values=incomeDraft(name,own,text,{amount:data.amount ?? ocr?.amount,invoiceNo:parsed.invoiceNo ?? ocr?.invoiceNo,
         issue:parsed.issue ?? data.issue ?? ocr?.issue,due:parsed.due ?? data.due,customer:String(file.customer_name ?? file.client_name ?? "")});
       const {ref}=await reference(admin,cid);
-      const account=suggest(ref,values.customer,fid,[],true);
+      const account=suggest(ref,values.customer,fid,[],true,{amount:values.amount,issue:values.issue});
       return json({ok:true,name,values:{...values,account:account.account},reason:account.reason,
         accounts:ref.accounts.filter(x=>/売上|営業収益|役務収益/.test(x)),textRead:!!text.trim()});
     }
