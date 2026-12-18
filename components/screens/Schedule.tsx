@@ -1,4 +1,5 @@
 "use client";
+import { posting } from "@/lib/posting";
 import { awaitingPayment } from "@/lib/pending";
 import { useMemo, useState } from "react";
 import type { Ctx } from "../ctx";
@@ -18,6 +19,7 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
 
+  const accounts = new Map(ctx.docs.map(d=>[d.id,posting(d)?.account]));
   const rows = useMemo(() => {
     const now = new Date();
     const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
@@ -110,7 +112,7 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
             <thead>
               <tr>
                 {ctx.canApprove && <th><span className="sr">選択</span></th>}
-                <th>支払日</th><th>相手先 ／ 内容</th><th>区分</th><th>取込元</th><th>金融機関</th><th>勘定科目</th><th className="r">金額</th><th>書類</th><th>ステータス</th><th />
+                <th>支払日</th><th>相手先 ／ 内容</th><th>区分</th><th>取込元</th><th>金融機関</th><th>勘定科目</th><th>決済用の債務科目</th><th className="r">金額</th><th>書類</th><th>ステータス</th><th />
               </tr>
             </thead>
             <tbody>
@@ -124,14 +126,15 @@ export default function Schedule({ ctx }: { ctx: Ctx }) {
                   <td><span className={p.kindCls}>{p.kindLabel}</span></td>
                   <td className="nw" style={{ color: "#4A4E57" }}>{SOURCE_LABEL[p.source]}</td>
                   <td className="nw" style={{ color: "#4A4E57" }}>{p.bankName}</td>
+                  <td className="nw">{p.document_id && accounts.get(p.document_id) || "—"}</td>
                   <td className="nw" style={{ color: "#4A4E57" }}>
                     {ctx.canWrite && p.status !== "paid"
-                      ? <select className="inp" style={{ width: 104, height: 32, padding: "0 6px", fontSize: 13 }} value={p.account_title} aria-label={`${p.payee_name}の勘定科目`}
+                      ? <select className="inp" style={{ width: 104, height: 32, padding: "0 6px", fontSize: 13 }} value={p.account_title} aria-label={`${p.payee_name}の債務科目`}
                           onChange={async (e) => {
                             const t = e.target.value;
                             const { error } = await sb().from("payments").update({ account_title: t }).eq("id", p.id);
                             if (!error && p.document_id) await sb().from("documents").update({ account_title: t }).eq("id", p.document_id);
-                            if (error) ctx.toast(error.message, true); else { ctx.toast(`勘定科目を「${t}」にしました`); ctx.reload(); }
+                            if (error) ctx.toast(error.message, true); else { ctx.toast(`債務科目を「${t}」にしました`); ctx.reload(); }
                           }}>
                           {[...new Set([...ACCOUNT_TITLES, p.account_title])].map((t) => <option key={t} value={t}>{t}</option>)}
                         </select>

@@ -1,4 +1,6 @@
 "use client";
+import { receivable } from "@/lib/receivables";
+import { posting } from "@/lib/posting";
 import { awaitingPayment, docScreening, unlinkedInvoice } from "@/lib/pending";
 import { useMemo, useState } from "react";
 import type { Ctx } from "../ctx";
@@ -25,16 +27,21 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
   );
   const waiting = ctx.docs.filter(d => awaitingPayment(d, ctx.company.name));
   function label(d: Ctx["docs"][number]) {
+    const r=receivable(d);
+    if (r) return r.cancelled ? "発行取消" : r.received ? "発行・入金済" : "発行・入金予定";
     if (unlinkedInvoice(d)) return {invoice:"請求書", payment:"支払データ", review:"要確認", exclude:"対象外"}[docScreening(d, ctx.company.name).kind];
     return d.doc_type === "invoice" ? "請求書" : d.doc_type === "receipt" ? "領収書" : "その他";
   }
   const m = month === "登録待ち" && waiting.length ? month : month && months.includes(month) ? month : months[0] ?? null;
 
   const inMonth = m === "登録待ち" ? waiting : ctx.docs.filter((d) => (d.folder_month ?? UNSORTED) === m);
-  const accs = [...new Set(inMonth.map((d) => d.account_title ?? "未設定"))];
+  const accs = [...new Set(inMonth.map((d) => posting(d)?.account ?? d.account_title ?? "未設定"))];
   const a = acc && accs.includes(acc) ? acc : accs[0] ?? null;
-  const files = inMonth.filter((d) => (d.account_title ?? "未設定") === a);
-  const amountOf = (docId: string) => sum(ctx.payments.filter((p) => p.document_id === docId), (p) => p.amount);
+  const files = inMonth.filter((d) => (posting(d)?.account ?? d.account_title ?? "未設定") === a);
+  const amountOf = (d:Ctx["docs"][number]) => {
+    const r=receivable(d);
+    return r ? (r.cancelled ? 0 : r.amount) : sum(ctx.payments.filter(p=>p.document_id===d.id),p=>p.amount);
+  };
 
   if (ctx.docs.length === 0) return <div className="stack" style={{ gap: 16 }}>{bar}<div className="card empty">書類がありません</div></div>;
 
@@ -51,12 +58,12 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
       </div>
       <div className="grid-auto" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 12 }}>
         {accs.map((x) => {
-          const ds = inMonth.filter((d) => (d.account_title ?? "未設定") === x);
+          const ds = inMonth.filter((d) => (posting(d)?.account ?? d.account_title ?? "未設定") === x);
           return (
             <button key={x} type="button" className={"tile" + (x === a ? " is-on" : "")} onClick={() => setAcc(x)} aria-pressed={x === a}>
               <Icon name="folders" size={26} color="#2440D8" />
               <span style={{ fontSize: 15, fontWeight: 700 }}>{x}</span>
-              <span className="num muted" style={{ fontSize: 12 }}>{ds.length}ファイル ・ {yen(sum(ds, (d) => amountOf(d.id)))}</span>
+              <span className="num muted" style={{ fontSize: 12 }}>{ds.length}ファイル ・ {yen(sum(ds, (d) => amountOf(d)))}</span>
             </button>
           );
         })}
@@ -69,7 +76,7 @@ export default function Folders({ ctx }: { ctx: Ctx }) {
               <tr key={d.id}>
                 <td className="nw" style={{ fontWeight: 600 }}>{d.file_name}</td>
                 <td>{label(d)}</td>
-                <td className="num r" style={{ fontWeight: 700 }}>{amountOf(d.id) ? yen(amountOf(d.id)) : "—"}</td>
+                <td className="num r" style={{ fontWeight: 700 }}>{amountOf(d) ? yen(amountOf(d)) : "—"}</td>
                 <td><span className={"chip " + (d.mf_box_status === "stored" ? "st-ok" : d.mf_box_status === "failed" ? "st-err" : "st-wait")}>{d.mf_box_status === "stored" ? "保存済" : d.mf_box_status === "failed" ? "失敗" : "保存待ち"}</span></td>
                 <td className="num muted">{new Date(d.created_at).toLocaleDateString("ja-JP")}</td>
                 <td><button type="button" className="btn btn-sm" onClick={() => ctx.openDoc(d.id)}>開く</button>

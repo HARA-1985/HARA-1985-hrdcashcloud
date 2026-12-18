@@ -3,6 +3,8 @@ import { useEffect, useState } from "react";
 import type { Ctx } from "./ctx";
 import { sb } from "@/lib/supabase";
 import { parseDate, sum, yen, ymLabel } from "@/lib/format";
+import { receivable } from "@/lib/receivables";
+import { posting } from "@/lib/posting";
 import { SOURCE_LABEL } from "@/lib/types";
 import Icon from "./Icon";
 
@@ -10,6 +12,7 @@ export default function DocViewer({ ctx, docId, onClose }: { ctx: Ctx; docId: st
   const doc = ctx.docs.find((d) => d.id === docId);
   const [url, setUrl] = useState<string | null>(null);
   const [err, setErr] = useState("");
+  const r=receivable(doc), entry=posting(doc);
   const pays = ctx.payments.filter((p) => p.document_id === docId);
 
   useEffect(() => {
@@ -47,12 +50,14 @@ export default function DocViewer({ ctx, docId, onClose }: { ctx: Ctx; docId: st
           <strong style={{ fontSize: 15, wordBreak: "break-all" }}>{doc?.file_name}</strong>
           {pays.length > 0 && <div className="num" style={{ fontSize: 28, fontWeight: 700 }}>{yen(sum(pays, (p) => p.amount))}</div>}
           <div style={{ display: "grid", gridTemplateColumns: "96px minmax(0,1fr)", gap: "10px 12px", fontSize: 13 }}>
+            {r && <><span>請求先</span><strong>{r.customer}</strong><span>{r.cancelled?"取消":r.received?"入金済":"入金予定"}</span><span>{r.received || r.due}　{yen(r.amount)}</span><span>勘定科目</span><span>{r.account}</span></>}
+            {entry && <><span>計上日</span><span>{entry.date}</span><span>勘定科目</span><span>{entry.account}</span></>}
             {pays[0] && <><span className="muted">支払先</span><span style={{ fontWeight: 600 }}>{pays[0].payee_name}</span>
               <span className="muted">支払日</span><span>{pays[0].due_date}</span>
               <span className="muted">取込元</span><span>{SOURCE_LABEL[pays[0].source]}</span></>}
             <span className="muted">保管先</span>
             <span style={{ color: "#2236B8", wordBreak: "break-all" }}>
-              /{doc?.folder_month ? ymLabel(parseDate(doc.folder_month)) : "未仕分け"}/{doc?.account_title ?? "未設定"}/
+              /{doc?.folder_month ? ymLabel(parseDate(doc.folder_month)) : "未仕分け"}/{entry?.account ?? doc?.account_title ?? "未設定"}/
             </span>
             <span className="muted">MF クラウドBox</span>
             <span>{doc?.mf_box_status === "stored" ? "保存済" : doc?.mf_box_status === "failed" ? "保存に失敗" : "保存待ち"}</span>

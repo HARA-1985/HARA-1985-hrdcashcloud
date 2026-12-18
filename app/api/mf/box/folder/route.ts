@@ -2,6 +2,7 @@ import { authorize, json } from "@/lib/server";
 import { BoxScopeMissing, MfNotConnected, mfConfig } from "@/lib/mf";
 import { fieldKeys, folderPathOf, isDocFile, listBoxFiles } from "@/lib/box-list";
 import { fromBoxMeta } from "@/lib/extract";
+import { issuedFile } from "@/lib/receivables";
 import { screenBox } from "@/lib/billing-document";
 
 /**
@@ -42,7 +43,7 @@ export async function POST(req: Request) {
       const dateRaw = ["transaction_date", "issued_at", "created_at", "uploaded_at", "updated_at"].map((k) => f[k]).find((v) => typeof v === "string") as string | undefined;
       return {
         id: String(f.file_id), page: pages.get(String(f.file_id)), name: String(f.file_name ?? ""), size: Number(f.content_length ?? 0),
-        folder, screening, imported: done.has(String(f.file_id)),
+        folder, screening, issued: issuedFile(String(f.file_name ?? ""),co?.name ?? "",folder,String(f.document_type_name ?? f.document_type ?? "")), imported: done.has(String(f.file_id)),
         payee: meta.payee ?? null, amount: meta.amount ?? null, date: meta.issue ?? (dateRaw ? dateRaw.slice(0, 10) : null),
       };
     });
